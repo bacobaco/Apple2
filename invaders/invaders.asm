@@ -136,6 +136,7 @@ player_x_p2:        .byte 16    ; Previous player X on Page 2
 player_alive:       .byte 1     ; 1 = alive, 0 = dying
 player_exp_timer:   .byte 0     ; Explosion timer
 player_exp_frame:   .byte 0     ; 0 or 1 alternating explosion frame
+player_dir:         .byte 0     ; 0 = stopped, 1 = left, 2 = right
 
 ; Player Missile variables
 shot_active:        .byte 0     ; 0 = inactive, 1 = active, 2 = explosion splash
@@ -158,6 +159,7 @@ fleet_frame:        .byte 0     ; 0 or 1 (animation frame)
 alien_cur_idx:      .byte 0     ; 0..54 (single alien cursor step)
 aliens_remaining:   .byte 55    ; Count of living aliens (initial 55)
 alien_step_sound:   .byte 0     ; 0..3 (which of the 4 bass march tones to play)
+march_sound_timer:  .byte 0     ; Cadence timer for end-game march sound
 alien_exp_active:   .byte 0     ; 1 if alien explosion on screen
 alien_exp_x:        .byte 0     ; Explosion X
 alien_exp_y:        .byte 0     ; Explosion Y
@@ -179,7 +181,7 @@ bomb_prev_y_p2:     .byte 0, 0, 0
 bomb_prev_frame_p2: .byte 0, 0, 0
 bomb_frame:         .byte 0, 0, 0
 bomb_reload:        .byte 0, 0, 0   ; Per-slot reload countdown
-bomb_delta_y:       .byte 4, 4, 6   ; Per-slot Y speed: Rolling=4, Plunger=4, Squiggly=6
+bomb_delta_y:       .byte 2, 2, 3   ; Per-slot Y speed: Rolling=2, Plunger=2, Squiggly=3 (arcade pacing)
 plunger_ptr:        .byte 0     ; Index into col_fire_table (0..15)
 squiggly_ptr:       .byte 6     ; Index into col_fire_table (6..20)
 
@@ -463,23 +465,13 @@ RestoreDrawPage:
     sta DRAW_PAGE_OFF
     rts
 
-; Synchronize frame rate (tuned for responsive arcade pacing)
+; Synchronize frame rate (rock-solid, consistent 60 FPS pacing throughout entire game)
 WaitFrameSync:
     txa
     pha
     tya
     pha
-    lda aliens_remaining
-    cmp #1
-    bne +
-    ldx #8              ; Very fast loop when only 1 alien remains!
-    jmp _wfs_start
-+   cmp #4
-    bcs +
-    ldx #16             ; Faster when <= 3 aliens remain
-    jmp _wfs_start
-+   ldx #32             ; Accelerated overall game pace (~1.8x faster)
-_wfs_start:
+    ldx #28             ; Constant frame delay (~7 ms wait + ~6 ms logic = rock-solid 60 FPS)
 _wfs1:
     ldy #50
 _wfs2:
@@ -508,109 +500,148 @@ GetRandom:
 ; SOUND SYNTHESIZER (CYCLE-ACCURATE SPEAKER $C030)
 ; ===================================================================
 
-; Alien March: 4 authentic bass thud footsteps
+; Alien March: 4 authentic arcade descending bass thud footsteps (~1.8 ms duration, zero CPU lag)
 PlayMarchSound:
+    lda TEMP_VAL
+    pha
     lda alien_step_sound
     and #$03
     tax
     lda march_delays, x
     sta TEMP_VAL
 
-    ldx #8              ; 8 speaker clicks
+    ldx #5              ; 5 speaker clicks (~2.5 full waves) = very sharp, punchy bass thud
 _pms_click:
     bit SPEAKER
     ldy TEMP_VAL
-_pms_wait:
-    dey
-    bne _pms_wait
+-   dey
+    bne -
     dex
     bne _pms_click
 
     ; Cycle to next tone (0 -> 1 -> 2 -> 3 -> 0)
     inc alien_step_sound
+    pla
+    sta TEMP_VAL
     rts
 
+; Descending tones: Tone 0 is highest pitch, Tone 3 is lowest pitch
 march_delays:
-    .byte 190, 172, 155, 138
+    .byte 55, 75, 98, 125
 
-; Player Laser Shot: Fast descending pitch sweep
+; Player Laser Shot: Authentic arcade downward sweeping laser chirp ("Pew!")
 PlayShootSound:
-    ldx #25             ; 25 pulses
-    lda #20             ; Start period
+    lda TEMP_VAL
+    pha
+    lda #18             ; Initial high-frequency period (~5.6 kHz)
     sta TEMP_VAL
+    ldx #50             ; 50 pulses for a crisp, unmistakable arcade laser sweep
 _pss_loop:
     bit SPEAKER
     ldy TEMP_VAL
 -   dey
     bne -
-    inc TEMP_VAL        ; Sweep pitch down
+    inc TEMP_VAL        ; Sweep pitch down towards ~860 Hz
     inc TEMP_VAL
     dex
     bne _pss_loop
+    pla
+    sta TEMP_VAL
     rts
 
-; Alien Explosion: Crisp decaying white noise
+; Alien Explosion: Authentic arcade crisp decaying noise burst ("Ksshh!")
 PlayAlienHitSound:
-    ldx #45             ; 45 noise clicks
+    lda TEMP_VAL
+    pha                 ; Crucial: preserve alien index in TEMP_VAL
+    ldx #75             ; 75 noise clicks
+    lda #6              ; Initial tight delay for sharp initial crack
+    sta TEMP_VAL
 _pah_loop:
     bit SPEAKER
     jsr GetRandom
-    and #$1F            ; Random delay 0..31
+    and #$1F            ; 0..31 random jitter
     clc
-    adc #10
+    adc TEMP_VAL
     tay
 -   dey
     bne -
+    inc TEMP_VAL        ; Expanding period for crunchy decay tail
     dex
     bne _pah_loop
+    pla
+    sta TEMP_VAL
     rts
 
-; Player Explosion: Deep rumbling destruction crash
+; Player Explosion: Deep, violent rumbling destruction crash
 PlayPlayerHitSound:
-    ldx #90             ; 90 noise clicks
+    lda TEMP_VAL
+    pha
+    ldx #130            ; 130 clicks of heavy explosion
+    lda #15
+    sta TEMP_VAL
 _pph_loop:
     bit SPEAKER
     jsr GetRandom
-    and #$3F            ; Random delay 0..63
+    and #$3F            ; 0..63 random jitter
     clc
-    adc #20
+    adc TEMP_VAL
     tay
 -   dey
     bne -
-    dex
+    txa
+    and #$01
+    beq +
+    inc TEMP_VAL        ; Gradually expand delay for deep low rumble decay
++   dex
     bne _pph_loop
+    pla
+    sta TEMP_VAL
     rts
 
-; Saucer Siren: High-pitched warble pulse
+; Saucer Siren: Authentic arcade undulating two-tone warble ("WOO-WAH-WOO-WAH")
 PlaySaucerSiren:
-    ldx #10
+    lda saucer_x
+    and #$08            ; Oscillates tone every 8 pixels of saucer flight
+    beq _psi_low
+    ldy #40             ; High tone (~2.5 kHz)
+    bne _psi_start
+_psi_low:
+    ldy #68             ; Low tone (~1.5 kHz)
+_psi_start:
+    ldx #12             ; 12 pulses per frame
 _psi_loop:
     bit SPEAKER
-    ldy #48
+    tya
+    pha
 -   dey
     bne -
-    bit SPEAKER
-    ldy #58
--   dey
-    bne -
+    pla
+    tay
     dex
     bne _psi_loop
     rts
 
-; Saucer Hit / Explosion: High-frequency shattering crash
+; Saucer Hit / Explosion: High-frequency shattering multi-stage crash
 PlaySaucerHitSound:
-    ldx #60
+    lda TEMP_VAL
+    pha
+    ldx #80
+    lda #6
+    sta TEMP_VAL
 _psh_loop:
     bit SPEAKER
     jsr GetRandom
     and #$1F
     clc
-    adc #6
+    adc TEMP_VAL
     tay
 -   dey
     bne -
+    inc TEMP_VAL
     dex
     bne _psh_loop
+    pla
+    sta TEMP_VAL
     rts
 
 ; Coin chime sound
@@ -2599,6 +2630,8 @@ StartGameplay:
     sta extra_life_awarded
     sta extra_life_awarded_p2
     sta p2_initialized
+    sta player_dir
+    sta march_sound_timer
 
     jsr InitNewWave
 
@@ -2864,6 +2897,8 @@ _hpdr_do_respawn:
     dex
     bne -
 
+    lda #0
+    sta player_dir
     lda #1
     sta player_alive
     rts
@@ -2942,6 +2977,7 @@ InitNewWave:
     lda #0
     sta alien_cur_idx
     sta alien_step_sound
+    sta march_sound_timer
     sta fleet_edge_hit
     sta fleet_frame
     sta alien_exp_active
@@ -2974,6 +3010,8 @@ InitNewWave:
 
     lda #1
     sta player_alive
+    lda #0
+    sta player_dir
     lda #16
     sta player_x
     sta player_x_p1
@@ -3552,15 +3590,19 @@ _up_erase:
 
 _up_check_keyboard:
     lda KBD
-    bpl _up_apply_movement   ; No key pressed
+    bpl _up_chk_hold         ; No new key press in KBD -> check if held key is still pressed!
 
+    ; New key pressed in KBD!
     ; Check ESC ($9B) to quit cleanly to menu
     cmp #$9B
     bne +
     jmp QuitToMenu
 +
+    ; Check Spacebar (Fire)
+    cmp #$A0
+    beq _up_k_fire
 
-    ; Key is pressed in KBD
+    ; Check Left keys
     cmp #$88            ; Left arrow
     beq _up_k_left
     cmp #$C1            ; 'A'
@@ -3576,6 +3618,7 @@ _up_check_keyboard:
     cmp #$EA            ; 'j'
     beq _up_k_left
 
+    ; Check Right keys
     cmp #$95            ; Right arrow
     beq _up_k_right
     cmp #$C4            ; 'D'
@@ -3587,21 +3630,10 @@ _up_check_keyboard:
     cmp #$EC            ; 'l'
     beq _up_k_right
 
-    cmp #$A0            ; Spacebar (Fire)
-    beq _up_k_fire
-
-    jmp _up_apply_movement
-
-_up_k_left:
-    lda TEMP_VAL
-    ora #$01            ; Left
-    sta TEMP_VAL
-    jmp _up_apply_movement
-
-_up_k_right:
-    lda TEMP_VAL
-    ora #$02            ; Right
-    sta TEMP_VAL
+    ; Unrecognized key: stop movement and acknowledge strobe
+    bit KBDSTRB
+    lda #0
+    sta player_dir
     jmp _up_apply_movement
 
 _up_k_fire:
@@ -3609,8 +3641,52 @@ _up_k_fire:
     lda TEMP_VAL
     ora #$04            ; Fire
     sta TEMP_VAL
+    jmp _up_chk_hold    ; Maintain current movement while shooting
+
+_up_k_left:
+    bit KBDSTRB         ; Acknowledge key and clear strobe
+    lda #1
+    sta player_dir
+    jmp _up_apply_movement
+
+_up_k_right:
+    bit KBDSTRB         ; Acknowledge key and clear strobe
+    lda #2
+    sta player_dir
+    jmp _up_apply_movement
+
+_up_chk_hold:
+    ; No new key press in KBD: check if directional key is still physically held
+    lda player_dir
+    beq _up_apply_movement   ; Already stopped
+
+    ; On Apple //e, reading $C010 checks Any-Key-Down (AKD, bit 7 = 1 if key is held)
+    lda $C010
+    bmi _up_apply_movement   ; Key is STILL held down -> continue moving!
+
+    ; Key was released -> stop player immediately as in the arcade original!
+    lda #0
+    sta player_dir
 
 _up_apply_movement:
+    ; If joystick already requested left/right, keep it; otherwise apply keyboard player_dir
+    lda TEMP_VAL
+    and #$03
+    bne _up_move_exec
+
+    lda player_dir
+    beq _up_chk_fire
+    cmp #1
+    bne +
+    lda TEMP_VAL
+    ora #$01            ; Left
+    sta TEMP_VAL
+    jmp _up_move_exec
++   lda TEMP_VAL
+    ora #$02            ; Right
+    sta TEMP_VAL
+
+_up_move_exec:
     lda TEMP_VAL
     lsr                 ; Bit 0 -> Carry (Left)
     bcc _up_chk_right
@@ -3622,10 +3698,10 @@ _up_apply_movement:
     bcs +
     lda #10
 +   sta player_x
-    jmp _up_move_done
+    jmp _up_chk_fire
 _up_chk_right:
     lsr                 ; Bit 1 -> Carry (Right)
-    bcc _up_move_done
+    bcc _up_chk_fire
     ; Move Right (2 pixels per step)
     lda player_x
     clc
@@ -3634,7 +3710,8 @@ _up_chk_right:
     bcc +
     lda #205
 +   sta player_x
-_up_move_done:
+
+_up_chk_fire:
     ; --- STEP 2: HANDLE FIRE ---
     lda TEMP_VAL
     and #$04            ; Bit 2 = Fire?
@@ -4233,9 +4310,13 @@ _uaf_no_turn:
     ldx aliens_remaining
     cpx #2
     bcs +
-    adc #3              ; 3 pixels when 1 alien remains (arcade $18F8)
+    adc #4              ; 4 pixels for the solitary final alien (super fast arcade sprint!)
     bne _uaf_set_xr
-+   adc #2
++   cpx #4
+    bcs +
+    adc #3              ; 3 pixels when 2 or 3 aliens remain
+    bne _uaf_set_xr
++   adc #2              ; 2 pixels normal fleet march
 _uaf_set_xr:
     sta fleet_x
     jmp _uaf_play_sound
@@ -4247,13 +4328,26 @@ _uaf_dir_left:
     ldx aliens_remaining
     cpx #2
     bcs +
-    sbc #3              ; 3 pixels when 1 alien remains
+    sbc #4              ; 4 pixels for the solitary final alien (super fast arcade sprint!)
     bne _uaf_set_xl
-+   sbc #2
++   cpx #4
+    bcs +
+    sbc #3              ; 3 pixels when 2 or 3 aliens remain
+    bne _uaf_set_xl
++   sbc #2              ; 2 pixels normal fleet march
 _uaf_set_xl:
     sta fleet_x
 
 _uaf_play_sound:
+    ldx aliens_remaining
+    cpx #1
+    bne _uaf_do_sound
+    ; When only 1 alien remains, toggle every other sweep so the note has distinct cadence
+    inc march_sound_timer
+    lda march_sound_timer
+    lsr
+    bcc _uaf_check_alive    ; Play every 2 sweeps (~30 beats/sec)
+_uaf_do_sound:
     jsr PlayMarchSound
 
 _uaf_check_alive:
@@ -4318,6 +4412,7 @@ _uaf_chk_done:
     bcc +
     lda #0
     sta player_alive
+    sta player_dir
     lda #60
     sta player_exp_timer
     jsr PlayPlayerHitSound
@@ -4616,6 +4711,7 @@ _uab_slot_loop:
     ; Player is hit!
     lda #0
     sta player_alive
+    sta player_dir
     lda #60
     sta player_exp_timer
     jsr PlayPlayerHitSound

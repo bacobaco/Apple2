@@ -25,8 +25,8 @@ from PIL import Image
 USER32 = ctypes.windll.user32
 GDI32 = ctypes.windll.gdi32
 
-ARTIFACT_DIR = r"C:\Users\baco\.gemini\antigravity-ide\brain\a4e55806-aee2-4220-ab15-df742437187a"
-DSK_PATH = r"C:\Users\baco\Documents\Apple2\AI-ASM.DSK"
+ARTIFACT_DIR = r"C:\Users\baco\.gemini\antigravity\brain\a096671a-3128-4ba4-8802-ac6726ab9dd5"
+DSK_PATH = r"C:\Users\baco\Documents\Dev\Apple2\AI-ASM.DSK"
 EMU_DIR = r"D:\Emulateurs\AppleWin"
 EMU_EXE = os.path.join(EMU_DIR, "Applewin.exe")
 
@@ -37,18 +37,28 @@ def capture_window(hwnd, filename):
     h = rect.bottom - rect.top
     if w <= 0 or h <= 0:
         return None
-    hdc = USER32.GetWindowDC(hwnd)
-    memdc = GDI32.CreateCompatibleDC(hdc)
-    hbitmap = GDI32.CreateCompatibleBitmap(hdc, w, h)
-    GDI32.SelectObject(memdc, hbitmap)
-    USER32.PrintWindow(hwnd, memdc, 0)
-    bmi = struct.pack('<IiiHHIIiiII', 40, w, -h, 1, 32, 0, w*h*4, 0, 0, 0, 0)
-    buf = ctypes.create_string_buffer(w * h * 4)
-    GDI32.GetDIBits(memdc, hbitmap, 0, h, buf, bmi, 0)
-    GDI32.DeleteObject(hbitmap)
-    GDI32.DeleteDC(memdc)
-    USER32.ReleaseDC(hwnd, hdc)
-    img = Image.frombuffer('RGBA', (w, h), buf, 'raw', 'BGRA', 0, 1).convert('RGB')
+    img = None
+    for _ in range(5):
+        hdc = USER32.GetWindowDC(hwnd)
+        memdc = GDI32.CreateCompatibleDC(hdc)
+        hbitmap = GDI32.CreateCompatibleBitmap(hdc, w, h)
+        GDI32.SelectObject(memdc, hbitmap)
+        if not USER32.PrintWindow(hwnd, memdc, 2):
+            USER32.PrintWindow(hwnd, memdc, 0)
+        bmi = struct.pack('<IiiHHIIiiII', 40, w, -h, 1, 32, 0, w*h*4, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        GDI32.GetDIBits(memdc, hbitmap, 0, h, buf, bmi, 0)
+        GDI32.DeleteObject(hbitmap)
+        GDI32.DeleteDC(memdc)
+        USER32.ReleaseDC(hwnd, hdc)
+        cand = Image.frombuffer('RGBA', (w, h), buf, 'raw', 'BGRA', 0, 1).convert('RGB')
+        # Check center viewport for non-black pixels (skip window chrome)
+        crop = cand.crop((40, 60, max(41, w - 80), max(61, h - 60)))
+        if crop.getbbox() is not None:
+            img = cand
+            break
+        img = cand
+        time.sleep(0.06)
     target_path = os.path.join(ARTIFACT_DIR, filename)
     img.save(target_path)
     print(f"Captured {filename} -> {target_path}")
@@ -89,68 +99,66 @@ def main():
     USER32.SetForegroundWindow(hwnd)
     time.sleep(0.5)
 
-    # 1. Boot PANG
-    print("Booting PANG from menu...")
-    send_char(hwnd, 'P')
-    # Allow 4.0s for DOS 3.3 to load 11.8 KB binary from floppy
-    print("Waiting 4.0s for DOS 3.3 BRUN PANG...")
-    time.sleep(4.0)
+    try:
+        # 1. Boot PANG
+        print("Booting PANG from menu...")
+        send_char(hwnd, 'P')
+        print("Waiting 5.0s for DOS 3.3 BRUN PANG (13.3 KB)...")
+        time.sleep(5.0)
+        capture_window(hwnd, "pang_title.png")
 
-    # 2. Stage 1 verification: Right Wall access & Ball bounce
-    print("Stage 1: Stepping left and firing to clear path...")
-    send_char(hwnd, 'A', count=20, delay=0.04)
-    time.sleep(0.2)
-    send_char(hwnd, ' ')
-    time.sleep(1.0)
+        # 2. Enter Stage 1 & capture Intro + Gameplay
+        print("Starting Stage 1 from Title Screen...")
+        send_char(hwnd, ' ')
+        time.sleep(0.45)
+        capture_window(hwnd, "pang_stage1_intro.png")
+        send_char(hwnd, ' ')
+        time.sleep(0.25)
+        capture_window(hwnd, "pang_stage1_play.png")
 
-    print("Stage 1: Testing Buster walking all the way to the RIGHT WALL ('D')...")
-    send_char(hwnd, 'D', count=80, delay=0.04)
-    time.sleep(0.3)
-    capture_window(hwnd, "buster_right_wall.png")
+        # 3. Fire harpoon from spawn (X=118) to intercept moving XL ball, then shoot & split
+        print("Stage 1: Firing harpoon to intercept & split XL bubble...")
+        send_char(hwnd, ' ')
+        time.sleep(0.18)
+        capture_window(hwnd, "pang_stage1_shoot.png")
+        send_char(hwnd, ' ')
+        send_char(hwnd, 'A', count=4, delay=0.05)
+        time.sleep(0.55)
+        capture_window(hwnd, "pang_stage1_split.png")
+        send_char(hwnd, 'A', count=12, delay=0.04)
+        time.sleep(0.85)
+        capture_window(hwnd, "pang_stage1_bounce.png")
 
-    print("Stage 1: Watching balls bounce flush against the right blue pillar...")
-    time.sleep(2.5)
-    capture_window(hwnd, "ball_right_wall_bounce.png")
+        # 4. Stage 2 (MT. KEIRIN): platforms & ladder
+        print("Warping to Stage 2 ('2')...")
+        send_char(hwnd, '2')
+        time.sleep(0.5)
+        send_char(hwnd, ' ')
+        time.sleep(0.8)
+        capture_window(hwnd, "pang_stage2.png")
+        send_char(hwnd, 'W', count=16, delay=0.05)
+        capture_window(hwnd, "pang_stage2_climb.png")
 
-    # 3. Stage 2 verification: Platform bounce, Right Wall contact, Ladder navigation
-    print("Warping to Stage 2 ('2')...")
-    send_char(hwnd, '2')
-    time.sleep(1.0)
-    capture_window(hwnd, "stage2_initial_verified.png")
+        # 5. Stage 3 (EMERALD TEMPLE): breakable bridge + split bubbles + floor bounce
+        print("Warping to Stage 3 ('3')...")
+        send_char(hwnd, '3')
+        time.sleep(0.5)
+        send_char(hwnd, ' ')
+        time.sleep(1.3)
+        capture_window(hwnd, "pang_stage3.png")
 
-    print("Stage 2: Walking Buster all the way to the RIGHT BLUE PILLAR ('D')...")
-    # Buster starts at X=126, walks past ladder to right wall X=238
-    send_char(hwnd, 'D', count=65, delay=0.04)
-    time.sleep(0.3)
-    capture_window(hwnd, "buster_touching_right_pillar.png")
-
-    print("Stage 2: Walking Buster all the way past the ladder to the left ('A')...")
-    send_char(hwnd, 'A', count=55, delay=0.04)
-    time.sleep(0.3)
-    capture_window(hwnd, "stage2_walk_past_ladder_verified.png")
-
-    print("Stage 2: Walking to ladder center and climbing UP ('W')...")
-    send_char(hwnd, 'D', count=18, delay=0.04)
-    time.sleep(0.2)
-    send_char(hwnd, 'W', count=15, delay=0.05)
-    time.sleep(0.5)
-    capture_window(hwnd, "stage2_climbing_ladder_verified.png")
-
-    print("Shooting harpoon while on ladder (checking for no ladder erasure)...")
-    send_char(hwnd, ' ')
-    time.sleep(0.8)
-    capture_window(hwnd, "stage2_ladder_intact_verified.png")
-
-    # 4. Stage 3 verification: Arcade Stage 3 Layout
-    print("Warping to Stage 3 ('3')...")
-    send_char(hwnd, '3')
-    time.sleep(1.5)
-    capture_window(hwnd, "stage3_arcade_verified.png")
-
-    print("Terminating AppleWin cleanly...")
-    p.kill()
-    time.sleep(0.5)
-    print("AppleWin terminated successfully. All disk files unlocked.")
+        # 6. Stage 8 (PARIS): Eiffel Tower landmark
+        print("Warping to Stage 8 ('8')...")
+        send_char(hwnd, '8')
+        time.sleep(0.5)
+        send_char(hwnd, ' ')
+        time.sleep(0.8)
+        capture_window(hwnd, "pang_stage8_paris.png")
+    finally:
+        print("Terminating AppleWin cleanly...")
+        p.kill()
+        time.sleep(0.5)
+        print("AppleWin terminated successfully. All disk files unlocked.")
 
 if __name__ == "__main__":
     main()

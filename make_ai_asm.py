@@ -32,7 +32,8 @@ GAMES = [
     (os.path.join("1000bornes", "1000bornes.asm"),   os.path.join("1000bornes", "1000bornes.bin"),   "BORNES",      0x4000, "1000 BORNES (MO5 1985)"),
     (os.path.join("musique", "bach.asm"),            os.path.join("musique", "bach.bin"),            "BACH",        0x4000, "JUKEBOX 2 VOIX (BACH & BEATLES)"),
     (os.path.join("pi", "pi.asm"),                   os.path.join("pi", "pi.bin"),                   "PI",          0x1000, "CALCUL DE PI (STREAMING CONTINU)"),
-    (os.path.join("pang!", "pang.asm"),              os.path.join("pang!", "pang.bin"),              "PANG",        0x6000, "PANG! ARCADE (1989 HGR)")
+    (os.path.join("pang!", "pang.asm"),              os.path.join("pang!", "pang.bin"),              "PANG",        0x6000, "PANG! ARCADE (1989 HGR)"),
+    (os.path.join("Cabbage Patch Kids - Adventure in Park", "cpk.asm"), os.path.join("Cabbage Patch Kids - Adventure in Park", "cpk.bin"), "CPK", 0x1000, "CABBAGE PATCH KIDS (COLECO)")
 ]
 
 DSK_NAME = "AI-ASM.DSK"
@@ -43,7 +44,8 @@ def build_disk():
     # 1. Compile all ASM games with 64tass
     for src, bin_out, cat_name, addr, desc in GAMES:
         print(f"Compiling {src} -> {bin_out}...")
-        res = subprocess.run(["64tass", "--cbm-prg", "-o", bin_out, src], capture_output=True, text=True)
+        fmt_flag = "-b" if cat_name == "CPK" else "--cbm-prg"
+        res = subprocess.run(["64tass", fmt_flag, "-o", bin_out, src], capture_output=True, text=True)
         if res.returncode != 0:
             print(f"ERROR assembling {src}:\n{res.stderr}")
             sys.exit(1)
@@ -114,24 +116,24 @@ def build_disk():
         '20 INVERSE : HTAB 11: PRINT " *** DISQUETTE AI-ASM *** "; : NORMAL\n'
         '30 VTAB 3: HTAB 5: PRINT "ANTHOLOGIE DE JEUX EN ASSEMBLEUR"\n'
         '40 VTAB 4: HTAB 5: PRINT "--------------------------------"\n'
-        '50 VTAB 6: HTAB 3: PRINT "1. SPACE INVADERS (1978 HGR)"\n'
-        '60 VTAB 7: HTAB 3: PRINT "2. FLAPPY BIRD (PARALLAX HGR)"\n'
-        '70 VTAB 8: HTAB 3: PRINT "3. HAPPY BIRD (HGR)"\n'
-        '80 VTAB 9: HTAB 3: PRINT "4. PONG ARCADE (HGR)"\n'
-        '90 VTAB 10: HTAB 3: PRINT "5. ARTILLERIE (HGR)"\n'
-        '100 VTAB 11: HTAB 3: PRINT "6. PIPOPIPETTE (HGR)"\n'
-        '110 VTAB 12: HTAB 3: PRINT "7. SNAKE HGR (280x192)"\n'
-        '120 VTAB 13: HTAB 3: PRINT "8. SNAKE LORES (GR 40x40)"\n'
-        '130 VTAB 14: HTAB 3: PRINT "9. SNAKE TEXTE (40x24)"\n'
-        '140 VTAB 15: HTAB 3: PRINT "A. SNAKE ACCELERATION (KIMI)"\n'
-        '145 VTAB 16: HTAB 3: PRINT "B. 1000 BORNES (MO5 1985)"\n'
-        '147 VTAB 17: HTAB 3: PRINT "S. SNAKE 2-LIGNES (BASIC)"\n'
-        '150 VTAB 18: HTAB 3: PRINT "P. PANG! ARCADE (1989 HGR)"\n'
-        '152 VTAB 19: HTAB 3: PRINT "C. CALCUL DE PI (STREAMING)"\n'
-        '155 VTAB 20: HTAB 3: PRINT "M. JUKEBOX 2 VOIX (BACH)"\n'
-        '160 VTAB 21: HTAB 3: PRINT "Q. QUITTER VERS LE PROMPT DOS"\n'
-        '170 VTAB 22: HTAB 3: PRINT "--------------------------------"\n'
-        '180 VTAB 23: HTAB 3: PRINT "VOTRE CHOIX : ";\n'
+        '50 VTAB 5: HTAB 3: PRINT "1. SPACE INVADERS (1978 HGR)"\n'
+        '60 VTAB 6: HTAB 3: PRINT "2. FLAPPY BIRD (PARALLAX HGR)"\n'
+        '70 VTAB 7: HTAB 3: PRINT "3. HAPPY BIRD (HGR)"\n'
+        '80 VTAB 8: HTAB 3: PRINT "4. PONG ARCADE (HGR)"\n'
+        '90 VTAB 9: HTAB 3: PRINT "5. ARTILLERIE (HGR)"\n'
+        '100 VTAB 10: HTAB 3: PRINT "6. PIPOPIPETTE (HGR)"\n'
+        '110 VTAB 11: HTAB 3: PRINT "7. SNAKE HGR (280x192)"\n'
+        '120 VTAB 12: HTAB 3: PRINT "8. SNAKE LORES (GR 40x40)"\n'
+        '130 VTAB 13: HTAB 3: PRINT "9. SNAKE TEXTE (40x24)"\n'
+        '140 VTAB 14: HTAB 3: PRINT "A. SNAKE ACCELERATION (KIMI)"\n'
+        '145 VTAB 15: HTAB 3: PRINT "B. 1000 BORNES (MO5 1985)"\n'
+        '150 VTAB 16: HTAB 3: PRINT "P. PANG! ARCADE (1989 HGR)"\n'
+        '151 VTAB 17: HTAB 3: PRINT "K. CABBAGE PATCH KIDS (COLECO)"\n'
+        '152 VTAB 18: HTAB 3: PRINT "C. CALCUL DE PI (STREAMING)"\n'
+        '155 VTAB 19: HTAB 3: PRINT "M. JUKEBOX 2 VOIX (BACH)"\n'
+        '160 VTAB 20: HTAB 3: PRINT "Q. QUITTER VERS LE PROMPT DOS"\n'
+        '170 VTAB 21: HTAB 3: PRINT "--------------------------------"\n'
+        '180 VTAB 22: HTAB 3: PRINT "VOTRE CHOIX : ";\n'
         '190 GET A$: PRINT A$\n'
         '200 IF A$ = "1" THEN PRINT CHR$(4);"BRUN INVADERS"\n'
         '210 IF A$ = "2" THEN PRINT CHR$(4);"BRUN FLAPPY"\n'
@@ -144,8 +146,8 @@ def build_disk():
         '280 IF A$ = "9" THEN PRINT CHR$(4);"BRUN SNAKE-TXT"\n'
         '290 IF A$ = "A" OR A$ = "a" THEN PRINT CHR$(4);"BRUN SNAKE-KIMI"\n'
         '295 IF A$ = "B" OR A$ = "b" THEN PRINT CHR$(4);"BRUN BORNES"\n'
-        '297 IF A$ = "S" OR A$ = "s" THEN PRINT CHR$(4);"RUN SNAKE_2L"\n'
         '300 IF A$ = "P" OR A$ = "p" THEN PRINT CHR$(4);"BRUN PANG"\n'
+        '301 IF A$ = "K" OR A$ = "k" THEN PRINT CHR$(4);"BRUN CPK"\n'
         '302 IF A$ = "C" OR A$ = "c" THEN PRINT CHR$(4);"BLOAD PI": CALL 4096\n'
         '305 IF A$ = "M" OR A$ = "m" OR A$ = "F" OR A$ = "f" THEN PRINT CHR$(4);"BRUN BACH"\n'
         '310 IF A$ = "Q" OR A$ = "q" THEN TEXT : HOME : END\n'
@@ -183,16 +185,6 @@ def build_disk():
         bas2dsk.write_file_to_dsk(DSK_NAME, "SNAKE", txt_bin_data, 0x04)
         print("  Installed alias 'SNAKE' -> SNAKE-TXT ($4000)")
 
-    # Install 'SNAKE_2L' (Applesoft BASIC)
-    snake_2l_path = os.path.join("snake", "snake_2l.bas")
-    if os.path.exists(snake_2l_path):
-        with open(snake_2l_path, "r", encoding="utf-8") as f:
-            snake_2l_text = f.read()
-        snake_2l_tokens = bas2dsk.tokenize_program(snake_2l_text)
-        snake_2l_payload = struct.pack("<H", len(snake_2l_tokens)) + snake_2l_tokens
-        bas2dsk.write_file_to_dsk(DSK_NAME, "SNAKE_2L", snake_2l_payload, 0x02)
-        print("  Installed 'SNAKE_2L' (Applesoft BASIC)")
-
     # 5. Check free space
     with open(DSK_NAME, "rb") as f:
         disk_check = bytearray(f.read())
@@ -202,6 +194,10 @@ def build_disk():
         for s in range(bas2dsk.SECTORS_PER_TRACK):
             if bas2dsk.is_sector_free(vtoc_check, t, s):
                 free_sectors += 1
+
+    bak_file = DSK_NAME + ".bak"
+    if os.path.exists(bak_file):
+        os.remove(bak_file)
 
     print("=" * 45)
     print(f"SUCCESS! {DSK_NAME} successfully created!")
