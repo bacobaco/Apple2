@@ -11,10 +11,13 @@ Contenu :
 """
 
 import os
+import re
 import struct
 import sys
 
-from PIL import Image, ImageDraw
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT_DIR)
@@ -138,8 +141,8 @@ def assemble_lz_decoder() -> bytes:
 
 
 def assemble_music_engine() -> bytes:
-    """Assemble le synthe 6502 onde pulse 25% (timbre synthe analogique, < 6 cents) + anim HGR a $1600."""
-    BASE = 0x1A00
+    """Assemble le synthe 6502 onde pulse 25% + anim HGR + mode diaporama 3s a $1980."""
+    BASE = 0x1980
     CPU_HZ = 1023000.0
 
     def note_hz(name: str) -> float:
@@ -178,11 +181,15 @@ def assemble_music_engine() -> bytes:
     def pack_seq(items: list[tuple[str, int]], loop: bool = False) -> bytes:
         out = bytearray()
         for nm, ms in items:
-            out.extend(tone(nm, ms))
+            if nm == "SYNC":
+                out.append(0xFD)
+            else:
+                out.extend(tone(nm, ms))
         out.append(0xFF if loop else 0xFE)
         return bytes(out)
 
     # Track 0 : Partition integrale de "Popcorn" (ratio rythmique exact 1:2, ~158 BPM croches)
+    # Chaque bloc de 4 mesures (~3.05s) est borne par "SYNC" ($FD) pour caler le diaporama sur la musique
     def n16(nm: str):
         return [(nm, 110), ("-", 80)]   # ~189 ms (1 temps)
 
@@ -200,7 +207,7 @@ def assemble_music_engine() -> bytes:
         + n16("D5") + n16("C5") + n16("D5") + n16("Bb4")
         + n4("D5")
     )
-    pop_a = pop_a1 + pop_a1 + pop_a2
+    pop_a_sync = pop_a1 + pop_a1 + [("SYNC", 0)] + pop_a2 + [("SYNC", 0)]
 
     pop_b1 = (
         n16("A5") + n16("G5") + n16("A5") + n16("F5")
@@ -213,9 +220,9 @@ def assemble_music_engine() -> bytes:
         + n16("A5") + n16("G5") + n16("A5") + n16("F5")
         + n4("A5")
     )
-    pop_b = pop_b1 + pop_b1 + pop_b2
+    pop_b_sync = pop_b1 + pop_b1 + [("SYNC", 0)] + pop_b2
 
-    track0 = pack_seq(pop_a + pop_a + pop_b + pop_b, loop=True)
+    track0 = pack_seq(pop_a_sync + pop_a_sync + pop_b_sync + [("SYNC", 0)] + pop_b_sync, loop=True)
 
     # Track 1 : Transition de salle
     track1 = pack_seq([("E5", 45), ("G5", 45), ("C6", 70)])
@@ -261,16 +268,41 @@ def assemble_music_engine() -> bytes:
         code.append(0)
 
     # ZP: $06=x_short, $07=x_long, $0A=y_long, $08=cnt_lo, $09=cnt_hi, $0C/$0D=ptr, $0E/$0F=hgr_ptr
-    emit(0xA5, 0xFA)              # LDA $FA (track_id 0..5)
+    # Entrees: $FA=0 (Popcorn, $FB=0 boucle infinie / $FB=1 une boucle puis RTS), $FA=1..5 (SFX), $FA=6 (diaporama 1 phrase sync ~3.05s)
+    # Sortie : $FC=1 si touche pressee, 0 sinon
+    emit(0xA9, 0x00, 0x85, 0xFC)  # LDA #$00 : STA $FC
+    emit(0xA5, 0xFA)              # LDA $FA
+    emit(0xC9, 0x06)              # CMP #$06 (diaporama synchronise sur phrases de 4 mesures)
+    emit(0xD0); rel8("not_slide")
+    emit(0xA9, 0x00)
+    emit(0x8D); abs16("v_trk")
+    emit(0x8D); abs16("v_anim")
+    emit(0x8D); abs16("v_once")
+    emit(0xA9, 0x01)
+    emit(0x8D); abs16("v_key")
+    emit(0x8D); abs16("v_phrase")
+    emit(0xAD); abs16("v_cur_lo"); emit(0x85, 0x0C)
+    emit(0xAD); abs16("v_cur_hi"); emit(0x85, 0x0D)
+    emit(0x4C); abs16("read_evt")
+
+    label("not_slide")
     emit(0xC9, len(tracks))
     emit(0x90, 0x01, 0x60)        # BCC +1 : RTS
     emit(0x8D); abs16("v_trk")
-    emit(0xC9, 0x00)
-    emit(0xF0, 0x04)
-    emit(0xA9, 0x00, 0xF0, 0x02)
+    emit(0xA9, 0x00)
+    emit(0x8D); abs16("v_phrase")
+    emit(0x8D); abs16("v_once")
+    emit(0x8D); abs16("v_key")
+    emit(0x8D); abs16("v_anim")
+    emit(0xA5, 0xFA)
+    emit(0xD0); rel8("restart_track")
     emit(0xA9, 0x01)
     emit(0x8D); abs16("v_key")
-    emit(0xA9, 0x00, 0x8D); abs16("v_anim_step")
+    emit(0x8D); abs16("v_anim")
+    emit(0xA5, 0xFB)
+    emit(0x8D); abs16("v_once")
+    emit(0xA9, 0x00)
+    emit(0x8D); abs16("v_anim_step")
 
     label("restart_track")
     emit(0xAE); abs16("v_trk")
@@ -278,9 +310,30 @@ def assemble_music_engine() -> bytes:
     emit(0xBD); abs16("trk_hi"); emit(0x85, 0x0D)
 
     label("next_step")
+    label("read_evt")
     emit(0xA0, 0x00, 0xB1, 0x0C)  # LDA ($0C),Y
     emit(0xC9, 0xFE, 0xD0, 0x01, 0x60)  # 0xFE -> RTS
-    emit(0xC9, 0xFF, 0xF0); rel8("restart_track")
+    emit(0xC9, 0xFD, 0xD0); rel8("chk_ff")
+    emit(0xE6, 0x0C, 0xD0, 0x02, 0xE6, 0x0D)  # saute $FD
+    emit(0xAD); abs16("v_phrase")
+    emit(0xF0); rel8("read_evt")  # mode normal : continue sans pause
+    label("save_and_rts")
+    emit(0xA5, 0x0C); emit(0x8D); abs16("v_cur_lo")
+    emit(0xA5, 0x0D); emit(0x8D); abs16("v_cur_hi")
+    emit(0x60)
+
+    label("chk_ff")
+    emit(0xC9, 0xFF, 0xD0); rel8("parse_note")
+    emit(0xAE); abs16("v_trk")
+    emit(0xBD); abs16("trk_lo"); emit(0x85, 0x0C)
+    emit(0xBD); abs16("trk_hi"); emit(0x85, 0x0D)
+    emit(0xAD); abs16("v_once")
+    emit(0xD0); rel8("save_and_rts")
+    emit(0xAD); abs16("v_phrase")
+    emit(0xD0); rel8("save_and_rts")
+    emit(0xF0); rel8("read_evt")
+
+    label("parse_note")
     emit(0x85, 0x06)              # $06 = x_short (0 si silence)
     emit(0xC8, 0xB1, 0x0C, 0x85, 0x07)  # $07 = x_long (ou units si silence)
     emit(0xC8, 0xB1, 0x0C, 0x85, 0x0A)  # $0A = y_long
@@ -288,11 +341,11 @@ def assemble_music_engine() -> bytes:
     emit(0xC8, 0xB1, 0x0C, 0x85, 0x09)  # $09 = cnt_hi
     emit(0x18, 0xA5, 0x0C, 0x69, 0x05, 0x85, 0x0C, 0x90, 0x02, 0xE6, 0x0D)
 
-    # Test touche clavier avant chaque pas (track 0)
+    # Test touche clavier avant chaque pas
     emit(0xAD); abs16("v_key")
     emit(0xF0, 0x05)
     emit(0xAD, 0x00, 0xC0)
-    emit(0x30); rel8("done_music")
+    emit(0x30); rel8("key_exit")
 
     emit(0xA5, 0x06)
     emit(0xF0); rel8("do_silence")
@@ -316,9 +369,9 @@ def assemble_music_engine() -> bytes:
     emit(0xD0); rel8("pulse_loop")
     emit(0x4C); abs16("next_step")
 
-    # Silence + animation d'intro sur GAG.PIC (si v_key == 1)
+    # Silence + animation d'intro sur GAG.PIC (si v_anim == 1)
     label("do_silence")
-    emit(0xAD); abs16("v_key")
+    emit(0xAD); abs16("v_anim")
     emit(0xF0); rel8("sil_wait")
     emit(0x20); abs16("anim_intro")
     label("sil_wait")
@@ -328,12 +381,15 @@ def assemble_music_engine() -> bytes:
     emit(0xAD); abs16("v_key")
     emit(0xF0, 0x05)
     emit(0xAD, 0x00, 0xC0)
-    emit(0x30); rel8("done_music")
+    emit(0x30); rel8("key_exit")
     emit(0xC6, 0x07)
     emit(0xD0); rel8("sil_wait")
     emit(0x4C); abs16("next_step")
 
-    label("done_music")
+    label("key_exit")
+    emit(0xA9, 0x01, 0x85, 0xFC)
+    emit(0xA5, 0x0C); emit(0x8D); abs16("v_cur_lo")
+    emit(0xA5, 0x0D); emit(0x8D); abs16("v_cur_hi")
     emit(0x60)
 
     # Routine d'animation HGR sur GAG.PIC (barre animee sur y=152..155)
@@ -362,6 +418,11 @@ def assemble_music_engine() -> bytes:
 
     label("v_trk"); emit(0x00)
     label("v_key"); emit(0x00)
+    label("v_anim"); emit(0x00)
+    label("v_once"); emit(0x00)
+    label("v_phrase"); emit(0x00)
+    label("v_cur_lo"); fixups.append((len(code), "track_0", "lo")); emit(0x00)
+    label("v_cur_hi"); fixups.append((len(code), "track_0", "hi")); emit(0x00)
     label("v_anim_step"); emit(0x00)
 
     label("anim_lo")
@@ -1218,8 +1279,11 @@ def generate_scenes() -> tuple[dict[str, bytes], list[dict]]:
     d.rectangle([30, 38, 172, 110], fill=PAL["black"], outline=PAL["white"])
     _draw_michu(d, 101, 110)
     d.rectangle([24, 108, 178, 116], fill=PAL["white"], outline=PAL["black"])
-    # Theiere sur le comptoir
-    d.ellipse([146, 98, 162, 108], fill=PAL["blue"], outline=PAL["white"])
+    # Theiere sur le comptoir (avec bec verseur, anse et couvercle)
+    d.line([(146, 102), (140, 97), (142, 104)], fill=PAL["white"])
+    d.arc([159, 98, 166, 106], -90, 90, fill=PAL["white"])
+    d.ellipse([146, 98, 161, 108], fill=PAL["blue"], outline=PAL["white"])
+    d.rectangle([151, 95, 156, 98], fill=PAL["white"])
     draw_hgr_text(d, 64, 21, "MME MICHU", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     d.line([204, 54, 264, 54], fill=PAL["white"])
     for hx in (216, 232, 248):
@@ -1346,7 +1410,184 @@ def generate_scenes() -> tuple[dict[str, bytes], list[dict]]:
     return scenes, sprite_specs
 
 
-HELLO_BAS = """10 PRINT CHR$(4);"RUN GAG"
+SLIDESHOW_PHOTOS = [
+    ("01_facade_cour_honneur_horloge.jpg", "COUR D'HONNEUR ST-JOSEPH REIMS"),
+    ("02_facade_institution_saint_joseph.jpg", "INSTITUTION SAINT-JOSEPH"),
+    ("03_facade_historique_rue_de_venise.jpg", "FACADE RUE DE VENISE"),
+    ("04_grande_cour_et_batiment_classes.jpg", "GRANDE COUR & BATIMENT CLASSES"),
+    ("05_grande_cour_vue_panoramique.jpg", "LA GRANDE COUR DE ST-JOSEPH"),
+    ("06_preau_et_espaces_verts_cour.jpg", "LE PREAU DE LA COUR"),
+    ("07_cour_batiment_et_fleche_chapelle.jpg", "COUR & FLECHE DE LA CHAPELLE"),
+    ("08_cour_et_aile_college_lycee.jpg", "AILE COLLEGE & LYCEE"),
+    ("09_cour_interieure_chapelle_et_ailes.jpg", "COUR INTERIEURE & CHAPELLE"),
+    ("10_allee_et_rotonde_batiment.jpg", "ALLEE & ROTONDE DES CLASSES"),
+    ("12_hall_entree_lycee.jpg", "HALL D'ENTREE DU LYCEE"),
+    ("14_salle_detente_permanence.jpg", "SALLE DE PERMANENCE / DETENTE"),
+    ("15_salle_de_cours_amphi.jpg", "SALLE DE COURS / AMPHI"),
+    ("17_chapelle_facade_principale.jpg", "CHAPELLE SAINT-JOSEPH"),
+    ("20_chapelle_et_fleche_plein_jour.jpg", "LA CHAPELLE DE SAINT-JOSEPH"),
+]
+
+
+def _classify_apple2_watercolor(rgb_half: np.ndarray) -> np.ndarray:
+    """Quantifie une vue 140x178 lissee en 5 teintes HGR (0=noir,1=blanc,3=vert,4=bleu,5=orange)."""
+    hsv_h = cv2.cvtColor(rgb_half, cv2.COLOR_RGB2HSV).astype(np.float32)
+    h_h = hsv_h[:, :, 0] * 2.0
+    s_h = hsv_h[:, :, 1] / 255.0
+    v_h = cv2.cvtColor(rgb_half, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+
+    idx = np.full((178, 140), 4, dtype=np.uint8)
+    is_black = v_h < 0.22
+    is_green = (s_h > 0.20) & (h_h >= 64) & (h_h <= 165) & (v_h >= 0.22)
+    is_blue = (s_h > 0.19) & (h_h >= 175) & (h_h <= 260) & (v_h >= 0.22)
+    is_orange = (s_h > 0.18) & ((h_h < 52) | (h_h > 330)) & (v_h >= 0.22)
+    is_white = (
+        ((v_h > 0.72) & (s_h < 0.28))
+        | ((~is_green) & (~is_blue) & (~is_orange) & (v_h > 0.56))
+        | (is_orange & (v_h > 0.75))
+        | (is_green & (v_h > 0.72) & (s_h < 0.30))
+    )
+    idx[is_orange] = 5
+    idx[is_blue] = 4
+    idx[is_green] = 3
+    idx[is_white] = 1
+    idx[is_black] = 0
+    return idx
+
+
+def _merge_small_blobs(idx_map: np.ndarray, min_area: int = 24) -> np.ndarray:
+    """Fusionne les micro-taches de couleur dans leur teinte voisine majoritaire."""
+    out = idx_map.copy()
+    h, w = out.shape
+    kernel = np.ones((3, 3), np.uint8)
+    for color_idx in range(6):
+        mask = (out == color_idx).astype(np.uint8)
+        num, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
+        for k in range(1, num):
+            if stats[k, cv2.CC_STAT_AREA] >= min_area:
+                continue
+            x0, y0, bw, bh, _ = stats[k]
+            xa, ya = max(0, x0 - 1), max(0, y0 - 1)
+            x1, y1 = min(w, x0 + bw + 1), min(h, y0 + bh + 1)
+            sub_lbl = labels[ya:y1, xa:x1]
+            sub_out = out[ya:y1, xa:x1]
+            comp = (sub_lbl == k).astype(np.uint8)
+            ring = (cv2.dilate(comp, kernel) - comp) > 0
+            neighbors = sub_out[ring]
+            if len(neighbors) > 0:
+                vals, counts = np.unique(neighbors, return_counts=True)
+                sub_out[comp > 0] = int(vals[np.argmax(counts)])
+    return out
+
+
+def _encode_watercolor_hgr(idx_280: np.ndarray, ink: np.ndarray, caption: str) -> bytes:
+    """Encode aplats HGR + traits d'encre noirs fideles dans la limite de palette par octet (7 px)."""
+    hgr = bytearray(8192)
+    for y in range(178):
+        base = ((y & 7) << 10) | (((y >> 3) & 7) << 7) | ((y >> 6) * 40)
+        prev_pal = 1
+        for col in range(40):
+            x0 = col * 7
+            row = idx_280[y, x0:x0 + 7]
+            n_grn = int(np.sum(row == 3))
+            n_p1 = int(np.sum((row == 4) | (row == 5)))
+            pal1 = prev_pal if n_grn == n_p1 else (0 if n_grn > n_p1 else 1)
+            prev_pal = pal1
+            bits = 0
+            for bit in range(7):
+                x = x0 + bit
+                if ink[y, x]:
+                    continue
+                cidx = int(row[bit])
+                if cidx == 0:
+                    continue
+                if cidx == 1:
+                    bits |= (1 << bit)
+                    continue
+                is_odd = (x & 1) == 1
+                if pal1 == 0 and cidx == 3 and is_odd:
+                    bits |= (1 << bit)
+                elif pal1 == 1:
+                    if cidx == 4 and not is_odd:
+                        bits |= (1 << bit)
+                    elif cidx == 5 and is_odd:
+                        bits |= (1 << bit)
+            hgr[base + col] = (pal1 << 7) | bits
+
+    im_cap = Image.new("RGB", (280, 192), PAL["black"])
+    d = ImageDraw.Draw(im_cap)
+    d.rectangle([0, 178, 279, 191], fill=PAL["blue"])
+    d.line([0, 178, 279, 178], fill=PAL["white"])
+    draw_centered_text(d, 182, caption[:39], fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    band_hgr = image_to_hgr_bytes(im_cap)
+    for y in range(178, 192):
+        base = ((y & 7) << 10) | (((y >> 3) & 7) << 7) | ((y >> 6) * 40)
+        hgr[base:base + 40] = band_hgr[base:base + 40]
+    return bytes(hgr)
+
+
+def generate_photo_pics() -> dict[str, bytes]:
+    """Convertit les photos de gag/photos/ en dessin d'architecture + lavis aquarelle HGR (PH1..PH15.PIC)."""
+    photos_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "photos")
+    pics = {}
+    for idx, (fn, caption) in enumerate(SLIDESHOW_PHOTOS, 1):
+        im = Image.open(os.path.join(photos_dir, fn)).convert("RGB")
+        rgb = np.array(ImageOps.fit(im, (280, 178), method=Image.Resampling.LANCZOS), dtype=np.uint8)
+
+        lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2Lab)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        l_ch = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(6, 4)).apply(l_ch)
+        p1, p99 = np.percentile(l_ch, (1, 99))
+        l_ch = np.clip((l_ch.astype(np.float32) - p1) * (240.0 / max(1.0, p99 - p1)) + 8, 0, 255).astype(np.uint8)
+        rgb_norm = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_Lab2RGB)
+
+        # Couche couleur lavis aquarelle sous les traits (conserve les masses sans confetti)
+        sm = cv2.bilateralFilter(rgb_norm, d=7, sigmaColor=36, sigmaSpace=8)
+        sm = cv2.bilateralFilter(sm, d=7, sigmaColor=34, sigmaSpace=8)
+        sm_half = cv2.medianBlur(cv2.resize(sm, (140, 178), interpolation=cv2.INTER_AREA), 5)
+        base_idx = _merge_small_blobs(_classify_apple2_watercolor(sm_half), min_area=24)
+        idx_280 = np.repeat(base_idx, 2, axis=1)
+
+        # Traits architecturaux fideles sur luminance peu lissee (fenetres, arcades, toits, fleche)
+        l_clean = cv2.bilateralFilter(l_ch, d=5, sigmaColor=24, sigmaSpace=5)
+        local_mean = cv2.GaussianBlur(l_clean, (9, 9), 2.2)
+        ink_dark = (local_mean.astype(np.int16) - l_clean.astype(np.int16)) > 23
+        canny = cv2.Canny(l_clean, 78, 178) > 0
+        raw_ink = (ink_dark | canny).astype(np.uint8)
+        num_cc, cc_lbl, stats, _ = cv2.connectedComponentsWithStats(raw_ink, connectivity=8)
+        clean_ink = np.zeros_like(raw_ink)
+        for k in range(1, num_cc):
+            if stats[k, cv2.CC_STAT_AREA] >= 16 or max(stats[k, cv2.CC_STAT_WIDTH], stats[k, cv2.CC_STAT_HEIGHT]) >= 14:
+                clean_ink[cc_lbl == k] = 1
+
+        hgr = _encode_watercolor_hgr(idx_280, clean_ink, caption)
+        pics[f"PH{idx}.PIC"] = lz_compress(hgr)
+    return pics
+
+
+HELLO_BAS = """10 PRINT CHR$(4);"RUN INTRO"
+"""
+
+INTRO_BAS = """10 PRINT CHR$(4);"BLOAD LZ.BIN,A$0300"
+12 PRINT CHR$(4);"BLOAD MUSIC.BIN,A$1980"
+15 N = 15
+20 HGR : POKE 49234,0 : POKE 49232,0 : POKE 49236,0 : POKE 49239,0
+30 PRINT CHR$(4);"BLOAD GAG.PIC,A$1360" : CALL 768
+35 PRINT CHR$(4);"BLOAD PH1.PIC,A$6000" : POKE 6,0 : POKE 7,96 : POKE 8,0 : POKE 9,64 : CALL 784
+40 POKE 250,0 : POKE 251,1 : CALL 6528
+45 IF PEEK(252) = 1 OR PEEK(49152) > 127 THEN GOTO 200
+50 PG = 1 : I = 1
+55 POKE 49236 + PG, 0
+60 POKE 250,6 : CALL 6528
+65 IF PEEK(252) = 1 OR PEEK(49152) > 127 THEN GOTO 200
+70 I = I + 1 : IF I > N THEN I = 1
+75 PG = 1 - PG
+80 PRINT CHR$(4);"BLOAD PH";I;".PIC,A$6000"
+85 IF PEEK(49152) > 127 THEN GOTO 200
+90 POKE 6,0 : POKE 7,96 : POKE 8,0 : POKE 9,32 + PG * 32 : CALL 784
+95 IF PEEK(49152) > 127 THEN GOTO 200
+99 GOTO 55
+200 TEXT : HOME : VTAB 12 : HTAB 8 : PRINT "CHARGEMENT DU JEU G.A.G...." : POKE 49168,0 : POKE 49236,0 : POKE 253,1 : PRINT CHR$(4);"RUN GAG"
 """
 
 GAG2022_BAS = """1 LOMEM: 24576 : DIM OB$(20,6),NM$(25),VE$(25),IN$(10)
@@ -1488,47 +1729,34 @@ GAG2022_BAS = """1 LOMEM: 24576 : DIM OB$(20,6),NM$(25),VE$(25),IN$(10)
 """
 
 GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,0 : PRINT CHR$(4);"RUN GAG"
-5 DIM F(16),LOC(8),VN$(90),VC(90),NN$(105),NC(105)
+5 DIM F%(16),LOC%(8),VN$(128),VC%(128),NN$(128),NC%(128)
 10 PRINT CHR$(4);"BLOAD LZ.BIN,A$0300"
 12 PRINT CHR$(4);"BLOAD SPRITE.BIN,A$0800"
-14 PRINT CHR$(4);"BLOAD MUSIC.BIN,A$1A00"
+14 PRINT CHR$(4);"BLOAD MUSIC.BIN,A$1980"
 15 S$ = "========================================"
-18 LOC(1) = 1 : LOC(2) = -3 : LOC(3) = -3 : LOC(4) = -9 : LOC(5) = 4 : LOC(6) = -5 : LOC(7) = -5 : LOC(8) = -8
+18 LOC%(1) = 1 : LOC%(2) = -3 : LOC%(3) = -3 : LOC%(4) = -9 : LOC%(5) = 4 : LOC%(6) = -5 : LOC%(7) = -5 : LOC%(8) = -8
 20 GOSUB 11000
 30 TEXT : HOME
+35 IF PEEK(253) = 1 THEN POKE 253,0 : GOTO 70
 40 HGR : POKE 49234,0 : POKE 49232,0 : POKE 49239,0
 50 PRINT CHR$(4);"BLOAD GAG.PIC,A$1360" : CALL 768
-55 POKE 250,0 : CALL 6656
+55 POKE 250,0 : POKE 251,0 : CALL 6528
 60 GET A$
 70 TEXT : HOME
-80 PRINT S$;
-85 PRINT "      G.A.G. - GANG ANTI-GERARD"
-90 PRINT "   COLLEGE PRIVE ST-JOSEPH DE REIMS"
-95 PRINT S$;
-100 PRINT
-110 PRINT "VOUS ETES UN LYCEEN MISSIONNE PAR LE"
-115 PRINT "G.A.G. (GANG ANTI-GERARD)."
-120 PRINT
-130 PRINT "CONTRAT : FAIRE LA PEAU A GERARD,"
-135 PRINT "CETTE ORDURE DE PROF D'ANGLAIS !"
-140 PRINT
-150 PRINT "POUR REUSSIR, VOUS DEVEZ :"
-155 PRINT " 1. ENQUETER POUR TROUVER LES INDICES."
-165 PRINT " 2. RALLIER LUCAS POUR PIEGER KLAUS."
-175 PRINT " 3. ACCEDER AU LABO ET EMPOISONNER"
-180 PRINT "    CE FUMIER DE GERARD !"
-185 PRINT
-190 PRINT "ASTUCE : [RETURN] BASCULE VUE/TEXTE !"
-195 PRINT : HTAB 10 : PRINT "APPUYEZ SUR UNE TOUCHE..."; : GET A$
-200 TEXT : HOME : R = 1 : LR = 0 : TX = 0 : POKE 34,4 : VTAB 21
-220 IF R <> LR THEN TX = 0 : GOSUB 10000 : LR = R : GOSUB 230
+80 PRINT S$; : PRINT "      G.A.G. - GANG ANTI-GERARD" : PRINT "   COLLEGE PRIVE ST-JOSEPH DE REIMS" : PRINT S$;
+100 PRINT : PRINT "VOUS ETES MISSIONNE PAR LE G.A.G." : PRINT "POUR FAIRE LA PEAU A GERARD," : PRINT "CETTE ORDURE DE PROF D'ANGLAIS !"
+140 PRINT : PRINT "OBJECTIFS :" : PRINT " 1. ENQUETER ET TROUVER LES INDICES." : PRINT " 2. RALLIER LUCAS POUR PIEGER KLAUS." : PRINT " 3. ACCEDER AU LABO ET L'EMPOISONNER!"
+185 PRINT : PRINT "ASTUCE : [RETURN] BASCULE VUE/TEXTE !"
+195 PRINT : HTAB 10 : PRINT "APPUYEZ SUR UNE TOUCHE..." : GET A$
+200 PRINT : TEXT : HOME : R = 1 : LR = 0 : TX = 0 : POKE 34,4 : VTAB 21
+220 IF R <> LR THEN TX = 0 : GOSUB 10010 : LR = R : GOSUB 230
 225 GOTO 240
 230 ON R GOSUB 2000,3000,4000,5000,5500,6000,7000,7500,8000,8500 : RETURN
 240 GOSUB 14000
 250 IF V = 12 THEN GOSUB 15000 : GOTO 240
 260 IF V = 13 THEN GOSUB 14500 : GOTO 240
-265 IF V = 14 THEN GOSUB 16000 : GOTO 240
-270 IF V = 15 THEN GOSUB 16500 : GOTO 220
+265 IF V = 14 THEN GOTO 16000
+270 IF V = 15 THEN GOTO 16500
 280 IF FL = 1 THEN FL = 0 : GOSUB 230 : GOTO 240
 282 IK = 0 : GOSUB 10800 : IF IK = 1 THEN IK = 0 : GOTO 295
 284 IF V = 2 THEN GOSUB 10600 : IF PK = 1 THEN PK = 0 : GOTO 295
@@ -1546,35 +1774,38 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 2120 IF V = 1 AND (N = 3 OR N = 36) THEN GOSUB 2250 : RETURN
 2130 IF (V = 1 OR V = 3) AND N = 5 THEN PRINT "MASEK, DE SEZE, AVOINE, PERRIN." : RETURN
 2140 IF (V = 1 OR V = 3) AND (N = 4 OR N = 6) THEN PRINT "AFFICHE : 'PHOTO COLLECTOR CHEZ" : PRINT "FRANCIS EN PERMANENCE (N) : 5F !'" : RETURN
-2150 IF V = 1 AND N = 10 AND LOC(1) = 1 THEN PRINT "UNE PIECE DE 5F BRILLE SOUS UN PUPITRE." : RETURN
+2150 IF V = 1 AND N = 10 AND LOC%(1) = 1 THEN PRINT "UNE PIECE DE 5F BRILLE SOUS UN PUPITRE." : RETURN
 2160 IF V = 2 AND N = 6 THEN PRINT "LA PHOTO EST EN PERMANENCE (N)." : RETURN
-2170 IF V = 10 THEN PRINT "NE LAISSEZ AUCUNE TRACE !" : RETURN
+2170 IF V = 10 THEN PRINT "VANDALE ! AUCUNE TRACE !" : RETURN
+2175 IF V = 2 AND (N = 3 OR N = 4) THEN PRINT "TROP LOURD POUR UN LYCEEN !" : RETURN
+2178 IF (V = 1 OR V = 3) AND N = 9 THEN PRINT "GRAFFITI : 'GERARD = ZERO POINTE' !" : RETURN
 2180 IF V = 1 AND (N = 1 OR N = 2) THEN PRINT "FENETRE OUVERTE SUR L'OUEST (O)." : RETURN
 2190 GOSUB 9999 : RETURN
 2250 IF N = 36 THEN GOTO 2270
-2252 F(1) = 1 : PRINT "NOMS : MASEK, DE SEZE, AVOINE, PERRIN."
-2255 IF LOC(1) = 1 THEN PRINT "UNE PIECE DE 5F BRILLE AU SOL DESSOUS !"
+2252 F%(1) = 1 : PRINT "NOMS : MASEK, DE SEZE, AVOINE, PERRIN."
+2255 IF LOC%(1) = 1 THEN PRINT "UNE PIECE DE 5F BRILLE AU SOL DESSOUS !"
 2260 RETURN
-2270 IF LOC(1) = 1 THEN PRINT "UN REFLET BRILLE SOUS UN PUPITRE :" : PRINT "C'EST UNE PIECE DE 5 FRANCS !" : RETURN
-2275 PRINT "LE PARQUET EST PROPRE, RIEN D'AUTRE." : RETURN
+2270 IF LOC%(1) = 1 THEN PRINT "UN REFLET BRILLE SOUS UN PUPITRE :" : PRINT "C'EST UNE PIECE DE 5 FRANCS !" : RETURN
+2275 PRINT "PARQUET PROPRE, RIEN D'AUTRE." : RETURN
 
 3000 PRINT S$; : PRINT "FENETRE 1ER ETAGE (VUE SUR COUR)"
-3030 IF F(6) = 0 AND F(8) = 0 THEN PRINT "EN BAS: LUCAS AU PREAU, KLAUS AU LABO."
-3037 IF F(6) = 1 AND F(8) = 0 THEN PRINT "LUCAS FAIT SIGNE ! KLAUS GARDE EN BAS."
-3039 IF F(8) = 1 THEN PRINT "COUR CALME : GROS KLAUS EST LOIN !"
+3030 IF F%(6) = 0 AND F%(8) = 0 THEN PRINT "EN BAS: LUCAS AU PREAU, KLAUS AU LABO."
+3037 IF F%(6) = 1 AND F%(8) = 0 THEN PRINT "LUCAS FAIT SIGNE ! KLAUS GARDE EN BAS."
+3039 IF F%(8) = 1 THEN PRINT "COUR CALME : GROS KLAUS EST LOIN !"
 3045 PRINT "SORTIE : RETOUR SALLE A L'EST (E)."
 3050 RETURN
 3100 IF V = 4 AND (N = 24 OR N = 26) THEN R = 1 : RETURN
 3110 IF V = 1 AND (N = 2 OR N = 27 OR N = 16 OR N = 15) THEN PRINT "VOUS DOMINEZ LA COUR EN CONTREBAS !" : GOSUB 3030 : RETURN
-3120 IF V = 18 AND F(6) = 0 THEN PRINT "LUCAS LEVE LA TETE MAIS NE COMPREND" : PRINT "PAS. DESCENDEZ LUI PARLER DANS LA COUR!" : RETURN
-3125 IF V = 18 AND F(6) = 1 AND F(8) = 0 THEN PRINT "LUCAS : 'LANCE LE PETARD D'EN HAUT !'" : RETURN
-3130 IF (V = 17 OR V = 7) AND (N = 34 OR N = 0) AND LOC(7) = 0 THEN GOTO 3200
-3135 IF V = 17 AND N = 34 AND LOC(7) <> 0 THEN PRINT "PAS DE PETARD SUR VOUS !" : RETURN
+3120 IF V = 18 AND F%(6) = 0 THEN PRINT "LUCAS LEVE LA TETE MAIS NE COMPREND" : PRINT "PAS. DESCENDEZ LUI PARLER DANS LA COUR!" : RETURN
+3125 IF V = 18 AND F%(6) = 1 AND F%(8) = 0 THEN PRINT "LUCAS : 'LANCE LE PETARD D'EN HAUT !'" : RETURN
+3130 IF (V = 17 OR V = 7) AND (N = 34 OR N = 0) AND LOC%(7) = 0 THEN GOTO 3200
+3135 IF V = 17 AND N = 34 AND LOC%(7) <> 0 THEN PRINT "PAS DE PETARD SUR VOUS !" : RETURN
 3140 IF V = 9 THEN PRINT "GROS KLAUS LEVE LES YEUX ET VOUS VOIT !" : GET A$ : GOTO 20000
-3150 IF V = 4 AND N = 2 THEN PRINT "SAUTER DU 1ER ? TROP DANGEREUX !" : RETURN
+3150 IF V = 4 AND N = 2 THEN PRINT "SAUTER DU 1ER ? PAS FOU !" : RETURN
+3160 IF V = 6 AND (N = 15 OR N = 0) THEN PRINT "TROP HAUT ! PARLEZ EN BAS." : RETURN
 3190 GOSUB 9999 : RETURN
-3200 IF F(6) = 0 THEN PRINT "RISQUE SEUL ! PARLEZ A LUCAS EN BAS." : RETURN
-3210 F(8) = 1 : LOC(7) = -1 : OI = 2 : OM = 0 : GOSUB 10500 : POKE 250,4 : CALL 6656
+3200 IF F%(6) = 0 THEN PRINT "RISQUE SEUL ! PARLEZ A LUCAS EN BAS." : RETURN
+3210 F%(8) = 1 : LOC%(7) = -1 : OI = 2 : OM = 0 : GOSUB 10500 : POKE 250,4 : CALL 6528
 3220 PRINT "BOUM ! LUCAS CRIE ET ATTIRE KLAUS" : PRINT "AU PORTAIL ! LE LABO EST DEGAGE !" : RETURN
 
 4000 PRINT S$; : PRINT "COULOIR DE LA 1ERE DIVISION"
@@ -1585,50 +1816,58 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 4105 IF V = 4 AND (N = 24 OR N = 31) THEN R = 4 : RETURN
 4110 IF V = 4 AND (N = 23 OR N = 27) THEN R = 5 : RETURN
 4120 IF (V = 4 OR V = 5) AND (N = 22 OR N = 1) THEN GOTO 4200
-4130 IF (V = 1 OR V = 3) AND N = 7 THEN F(11) = 1 : PRINT "AVIS : 'ANGLAIS (GERARD) EN SALLE 108." : PRINT "BLOUSE BLANCHE EXIGEE AU LABO !'" : RETURN
-4135 IF V = 1 AND N = 11 AND F(3) = 0 THEN PRINT "CASIER 14 A CODE 3 CHIFFRES (TAPER N)." : RETURN
-4140 IF V = 5 AND F(3) = 0 AND NU = 357 THEN F(3) = 1 : LOC(2) = 3 : LOC(3) = 3 : GOSUB 4250 : RETURN
-4145 IF V = 5 AND F(3) = 0 AND NU > 0 THEN POKE 250,3 : CALL 6656 : PRINT "FAUX CODE : ";NU;" !" : RETURN
-4150 IF V = 5 AND N = 11 AND F(3) = 0 THEN PRINT "TAPEZ LE CODE 3 CHIFFRES DU CASIER 14." : RETURN
-4155 IF V = 1 AND N = 11 AND F(3) = 1 THEN PRINT "CASIER 14 OUVERT." : RETURN
+4130 IF (V = 1 OR V = 3) AND N = 7 THEN F%(11) = 1 : PRINT "AVIS : 'ANGLAIS (GERARD) EN SALLE 108." : PRINT "BLOUSE BLANCHE EXIGEE AU LABO !'" : RETURN
+4135 IF V = 1 AND N = 11 AND F%(3) = 0 THEN PRINT "CASIER 14 A CODE 3 CHIFFRES (TAPER N)." : RETURN
+4140 IF V = 5 AND F%(3) = 0 AND NU = 357 THEN F%(3) = 1 : LOC%(2) = 3 : LOC%(3) = 3 : GOSUB 4250 : RETURN
+4145 IF V = 5 AND F%(3) = 0 AND NU > 0 THEN POKE 250,3 : CALL 6528 : PRINT "FAUX CODE : ";NU;" ! LE CADENAS RIGOLE !" : RETURN
+4150 IF V = 5 AND N = 11 AND F%(3) = 0 THEN PRINT "TAPEZ LE CODE 3 CHIFFRES DU CASIER 14." : RETURN
+4155 IF V = 1 AND N = 11 AND F%(3) = 1 THEN PRINT "CASIER 14 OUVERT (DEJA PILLE)." : RETURN
+4160 IF (V = 1 OR V = 3) AND N = 9 THEN PRINT "TAG : 'KLAUS MANGE DES CRAIES' !" : RETURN
+4165 IF V = 8 AND N = 11 THEN PRINT "AIE ! CADENAS EN ACIER !" : RETURN
 4190 GOSUB 9999 : RETURN
-4200 IF F(7) = 0 THEN PRINT "SALLE 108 FERMEE ! IL FAUT UN PASSE." : RETURN
+4200 IF F%(7) = 0 THEN PRINT "SALLE 108 FERMEE ! IL FAUT UN PASSE." : RETURN
 4210 R = 6 : PRINT "VOUS ENTREZ EN SALLE 108..." : RETURN
 4250 OI = 3 : OM = 1 : GOSUB 10500 : OI = 4 : GOSUB 10500 : OI = 5 : GOSUB 10500
-4255 POKE 250,2 : CALL 6656
+4255 POKE 250,2 : CALL 6528
 4260 PRINT "CLIC ! CASIER 14 OUVERT : CALCULATRICE" : PRINT "ET PAQUET DE CIGARETTES !" : RETURN
 
 5000 PRINT S$; : PRINT "LOGE DE MME MICHU (CONCIERGERIE)"
-5030 IF LOC(5) = 4 THEN PRINT "MICHU SOURIT. BLOUSE AU VESTIAIRE."
-5035 IF LOC(5) <> 4 THEN PRINT "MME MICHU SOURIT DERRIERE SON GUICHET."
+5030 IF LOC%(5) = 4 THEN PRINT "MICHU SOURIT. BLOUSE AU VESTIAIRE."
+5035 IF LOC%(5) <> 4 THEN PRINT "MME MICHU SOURIT DERRIERE SON GUICHET."
 5040 PRINT "SORTIE : COULOIR A L'OUEST (O)."
 5045 RETURN
 5100 IF V = 4 AND (N = 25 OR N = 29) THEN R = 3 : RETURN
-5110 IF (V = 1 OR V = 6) AND N = 31 THEN GOTO 5200
-5115 IF V = 5 AND NU = 108 THEN F(5) = 1 : PRINT "MICHU : 'LA 108 ! PRENEZ LA BLOUSE !'" : RETURN
-5120 IF (V = 2 OR V = 7) AND N = 32 AND F(5) = 0 THEN PRINT "MICHU : 'DEMANDEZ POLIMENT D'ABORD !'" : RETURN
-5125 IF V = 7 AND N = 32 AND F(5) = 1 AND LOC(5) = 4 THEN GOSUB 10600 : RETURN
+5110 IF (V = 1 OR V = 6) AND (N = 31 OR N = 0) THEN GOTO 5200
+5115 IF V = 5 AND NU = 108 THEN F%(5) = 1 : F%(11) = 1 : IF F%(13) = 1 THEN PRINT "MICHU : 'BON COURAGE POUR LA 108 !'" : RETURN
+5116 IF V = 5 AND NU = 108 THEN PRINT "MICHU : 'LA 108 ! PRENEZ LA BLOUSE !'" : RETURN
+5120 IF (V = 2 OR V = 7) AND N = 32 AND F%(5) = 0 THEN PRINT "MICHU : 'DEMANDEZ POLIMENT D'ABORD !'" : RETURN
+5125 IF V = 7 AND N = 32 AND F%(5) = 1 AND LOC%(5) = 4 THEN GOSUB 10600 : RETURN
+5130 IF V = 1 AND (N = 37 OR N = 20) THEN PRINT "SA THEIERE BLEUE FUME DOUCEMENT." : RETURN
+5135 IF (V = 2 OR V = 23) AND (N = 37 OR N = 20) THEN PRINT "MICHU : 'BAS LES PATTES SUR MA TISANE !'" : RETURN
+5140 IF V = 7 AND N = 10 THEN PRINT "MICHU : 'GARDEZ VOS SOUS !'" : RETURN
 5190 GOSUB 9999 : RETURN
-5200 IF F(5) = 1 THEN PRINT "MICHU : 'PRENEZ LA BLOUSE AU VESTIAIRE'" : RETURN
-5210 IF F(11) = 1 THEN F(5) = 1 : PRINT "MICHU : 'POUR LA 108 ? SERVEZ-VOUS DE" : PRINT "CETTE BLOUSE BLANCHE !'" : RETURN
+5200 IF F%(13) = 1 THEN PRINT "MICHU : 'CETTE BLOUSE VOUS VA BIEN !'" : PRINT "'MEFIEZ-VOUS DE GROS KLAUS AU LABO !'" : RETURN
+5205 IF F%(5) = 1 THEN PRINT "MICHU : 'PRENEZ LA BLOUSE AU VESTIAIRE'" : RETURN
+5210 IF F%(11) = 1 THEN F%(5) = 1 : PRINT "MICHU : 'POUR LA 108 ? SERVEZ-VOUS DE" : PRINT "CETTE BLOUSE BLANCHE !'" : RETURN
 5220 PRINT "MICHU : 'QUELLE EST LA SALLE DE CE" : PRINT "GERARD ?'" : RETURN
 
 5500 PRINT S$; : PRINT "COUR & PREAU DE ST-JOSEPH"
-5530 IF F(6) = 0 THEN PRINT "LUCAS PRES DU PILIER. UN CARTABLE LA."
-5532 IF F(6) = 1 THEN PRINT "LUCAS SOUS LA FENETRE. UN CARTABLE LA."
+5530 IF F%(6) = 0 THEN PRINT "LUCAS PRES DU PILIER. UN CARTABLE LA."
+5532 IF F%(6) = 1 THEN PRINT "LUCAS SOUS LA FENETRE. UN CARTABLE LA."
 5540 PRINT "SORTIES : COULOIR (N), SCIENCES (E)."
 5545 RETURN
 5600 IF V = 4 AND (N = 22 OR N = 29) THEN R = 3 : RETURN
 5610 IF V = 4 AND (N = 24 OR N = 28 OR N = 1) THEN R = 7 : RETURN
 5620 IF (V = 1 OR V = 5) AND N = 13 THEN GOTO 5700
-5630 IF V = 1 AND N = 15 AND F(6) = 0 THEN PRINT "LUCAS CHERCHE A FUMER EN CACHETTE." : RETURN
-5640 IF V = 6 AND N = 15 AND F(6) = 0 AND LOC(3) <> 0 THEN PRINT "LUCAS : 'TROUVE DES CLOPES D'ABORD !'" : RETURN
-5650 IF (V = 7 OR V = 6) AND (N = 14 OR N = 15) AND LOC(3) = 0 AND F(6) = 0 THEN GOTO 5750
-5660 IF V = 6 AND N = 15 AND F(6) = 1 THEN PRINT "LUCAS EST SOUS LA FENETRE EN R=2 !" : RETURN
+5625 IF V = 2 AND N = 13 THEN PRINT "TROP LOURD ! FOUILLEZ-LE !" : RETURN
+5630 IF V = 1 AND N = 15 AND F%(6) = 0 THEN PRINT "LUCAS FAIT LE GUET, ENVIE D'UNE CLOPE." : RETURN
+5640 IF V = 6 AND (N = 15 OR N = 0) AND F%(6) = 0 AND LOC%(3) <> 0 THEN PRINT "LUCAS : 'TROUVE DES CLOPES D'ABORD !'" : RETURN
+5650 IF (V = 7 OR V = 6) AND (N = 14 OR N = 15) AND LOC%(3) = 0 AND F%(6) = 0 THEN GOTO 5750
+5660 IF V = 6 AND (N = 15 OR N = 0) AND F%(6) = 1 THEN PRINT "LUCAS EST SOUS LA FENETRE EN R=2 !" : RETURN
 5690 GOSUB 9999 : RETURN
-5700 IF F(12) = 0 THEN F(12) = 1 : LOC(6) = 5 : LOC(7) = 5 : OI = 8 : OM = 1 : GOSUB 10500 : OI = 9 : GOSUB 10500 : POKE 250,2 : CALL 6656 : PRINT "DANS LE CARTABLE : CARNET & PETARD !" : RETURN
-5710 PRINT "CARTABLE VIDE." : RETURN
-5750 F(6) = 1 : F(7) = 1 : LOC(3) = -1 : OI = 7 : OM = 0 : GOSUB 10500 : POKE 250,2 : CALL 6656
+5700 IF F%(12) = 0 THEN F%(12) = 1 : LOC%(6) = 5 : LOC%(7) = 5 : OI = 8 : OM = 1 : GOSUB 10500 : OI = 9 : GOSUB 10500 : POKE 250,2 : CALL 6528 : PRINT "DANS LE CARTABLE : CARNET & PETARD !" : RETURN
+5710 PRINT "CARTABLE VIDE (MEME PAS DE GOUTER !)." : RETURN
+5750 F%(6) = 1 : F%(7) = 1 : LOC%(3) = -1 : OI = 7 : OM = 0 : GOSUB 10500 : POKE 250,2 : CALL 6528
 5760 PRINT "LUCAS : 'VOICI LE PASSE DE LA 108 !" : PRINT "JE ME POSTE EN BAS SOUS LA FENETRE !'" : RETURN
 
 6000 PRINT S$; : PRINT "SALLE 108 : CLASSE DE GERARD"
@@ -1636,48 +1875,52 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 6040 PRINT "LUCAS GUETTE. SORTIE : COULOIR (S)."
 6045 RETURN
 6100 IF V = 4 AND (N = 23 OR N = 29) THEN R = 3 : RETURN
-6110 IF V = 1 AND N = 19 THEN PRINT "CE SINISTRE GERARD VOUS SURVEILLE !" : RETURN
-6120 IF V = 1 AND N = 20 THEN PRINT "UNE TASSE DE THE BRULANTE." : RETURN
-6130 IF (V = 11 OR V = 6) AND (N = 19 OR N = 15) THEN F(16) = 1 : PRINT "LUCAS : 'EH! KLAUS S'EST EVANOUI!'" : PRINT "CE PIGEON DE GERARD SE RETOURNE !" : RETURN
-6140 IF (V = 7 OR V = 8) AND (N1 = 18 OR N1 = 20 OR N1 = 19 OR N = 20 OR N = 19) AND LOC(8) = 0 THEN GOTO 6200
-6150 IF V = 8 AND N = 19 AND LOC(8) <> 0 THEN PRINT "A MAINS NUES ? GERARD VOUS COLLE !" : GET A$ : GOTO 20000
-6160 IF V = 7 AND (N = 20 OR N = 18) AND LOC(8) <> 0 THEN PRINT "VOUS N'AVEZ PAS DE POISON !" : RETURN
+6110 IF V = 1 AND N = 19 THEN PRINT "GERARD CORRIGE AU STYLO ROUGE !" : RETURN
+6115 IF (V = 1 OR V = 3) AND N = 4 THEN PRINT "TABLEAU : 'TO BE, WAS, BEEN x500' !" : RETURN
+6120 IF V = 1 AND (N = 20 OR N = 37) THEN PRINT "TASSE FUMANTE... TENTANT, NON ?" : RETURN
+6125 IF V = 6 AND (N = 19 OR N = 0) THEN PRINT "GERARD : 'SILENCE ! UN ZERO POINTE !'" : RETURN
+6130 IF (V = 11 OR V = 6) AND (N = 19 OR N = 15) THEN F%(16) = 1 : PRINT "LUCAS : 'EH! KLAUS S'EST EVANOUI!'" : PRINT "CE PIGEON DE GERARD SE RETOURNE !" : RETURN
+6140 IF (V = 7 OR V = 8) AND (N1 = 18 OR N1 = 20 OR N1 = 19 OR N = 20 OR N = 19) AND LOC%(8) = 0 THEN GOTO 6200
+6150 IF V = 8 AND N = 19 AND LOC%(8) <> 0 THEN PRINT "A MAINS NUES ? GERARD VOUS COLLE !" : GET A$ : GOTO 20000
+6160 IF V = 7 AND (N = 20 OR N = 18) AND LOC%(8) <> 0 THEN PRINT "VOUS N'AVEZ PAS DE POISON !" : RETURN
 6190 GOSUB 9999 : RETURN
-6200 IF F(16) = 0 THEN PRINT "IL VOUS REGARDE ! DISTRAYEZ-LE D'ABORD!" : RETURN
+6200 IF F%(16) = 0 THEN PRINT "IL VOUS REGARDE ! DISTRAYEZ-LE D'ABORD!" : RETURN
 6210 PRINT "VOUS VERSEZ LA FIOLE DANS SA TASSE !"
 6220 PRINT "GERARD BOIT... ET CLAQUE SUR PLACE !" : GET A$ : R = 10 : RETURN
 
 7000 PRINT S$; : PRINT "AILE DES SCIENCES (SAS DU LABO)"
-7030 IF F(8) = 0 THEN PRINT "GROS KLAUS BLOQUE LE LABO (E) !"
-7035 IF F(8) = 1 THEN PRINT "LA PORTE DU LABO (E) EST DEGAGEE !"
+7030 IF F%(8) = 0 THEN PRINT "GROS KLAUS BLOQUE LE LABO (E) !"
+7035 IF F%(8) = 1 THEN PRINT "LA PORTE DU LABO (E) EST DEGAGEE !"
 7040 PRINT "AFFICHE : 'BLOUSE EXIGEE'. O=COUR."
 7048 RETURN
 7100 IF V = 4 AND (N = 25 OR N = 27) THEN R = 5 : RETURN
 7110 IF (V = 4 OR V = 5) AND (N = 24 OR N = 28 OR N = 1) THEN GOTO 7200
-7120 IF V = 1 AND N = 7 THEN PRINT "PORT DE LA BLOUSE BLANCHE OBLIGATOIRE." : RETURN
-7130 IF (V = 1 OR V = 6) AND N = 16 AND F(8) = 0 THEN PRINT "KLAUS : 'CIRCULE ! ACCES INTERDIT.'" : RETURN
-7140 IF V = 8 AND N = 16 AND F(8) = 0 THEN PRINT "GROS KLAUS VOUS ASSOMME !" : GET A$ : GOTO 20000
+7120 IF V = 1 AND N = 7 THEN PRINT "BLOUSE BLANCHE OBLIGATOIRE !" : RETURN
+7130 IF V = 6 AND (N = 16 OR N = 0) AND F%(8) = 0 THEN PRINT "KLAUS : 'CIRCULE ! MEME EN REVE !'" : RETURN
+7132 IF V = 1 AND N = 16 AND F%(8) = 0 THEN PRINT "110 KG DE MUSCLES ET UN SIFFLET !" : RETURN
+7135 IF V = 7 AND (N = 10 OR N = 14) AND F%(8) = 0 THEN PRINT "KLAUS : 'JE SUIS INCORRUPTIBLE !'" : RETURN
+7140 IF V = 8 AND N = 16 AND F%(8) = 0 THEN PRINT "GROS KLAUS VOUS ASSOMME !" : GET A$ : GOTO 20000
 7190 GOSUB 9999 : RETURN
-7200 IF F(8) = 0 THEN PRINT "KLAUS BARRE LE PASSAGE ! ATTIREZ-LE." : RETURN
-7210 IF F(13) = 0 THEN PRINT "INTERDIT D'ENTRER SANS BLOUSE BLANCHE !" : RETURN
+7200 IF F%(8) = 0 THEN PRINT "KLAUS BARRE LE PASSAGE ! ATTIREZ-LE." : RETURN
+7210 IF F%(13) = 0 THEN PRINT "INTERDIT D'ENTRER SANS BLOUSE BLANCHE !" : RETURN
 7220 R = 8 : PRINT "EN BLOUSE, VOUS ENTREZ AU LABO..." : RETURN
 
 7500 PRINT S$; : PRINT "LABO DE CHIMIE DE ST-JOSEPH"
-7535 IF F(9) = 0 THEN PRINT "PAILLASSE & COFFRE BLINDE A DIGICODE."
-7540 IF F(9) = 1 THEN PRINT "PAILLASSE & COFFRE BLINDE OUVERT."
+7535 IF F%(9) = 0 THEN PRINT "PAILLASSE & COFFRE BLINDE A DIGICODE."
+7540 IF F%(9) = 1 THEN PRINT "PAILLASSE & COFFRE BLINDE OUVERT."
 7545 PRINT "SORTIE : SAS SCIENCES A L'OUEST (O)."
 7550 RETURN
 7600 IF V = 4 AND (N = 25 OR N = 28) THEN R = 7 : RETURN
-7610 IF V = 1 AND N = 35 THEN PRINT "FLACONS BANALS (H2O, NACL)." : RETURN
-7620 IF V = 1 AND N = 17 AND F(9) = 0 THEN PRINT "DIGICODE 4 CHIFFRES (EX: TAPER 1234)." : RETURN
-7625 IF V = 1 AND N = 17 AND F(9) = 1 THEN PRINT "COFFRE OUVERT."; : IF LOC(8) = 8 THEN PRINT " FIOLE DE POISON DEDANS !";
-7627 IF V = 1 AND N = 17 AND F(9) = 1 THEN PRINT : RETURN
-7630 IF V = 5 AND F(9) = 0 AND NU = 4536 THEN F(9) = 1 : LOC(8) = 8 : GOTO 7700
-7635 IF V = 5 AND F(9) = 0 AND NU > 0 THEN POKE 250,3 : CALL 6656 : PRINT "BZZT ! ";NU;" EST INCORRECT !" : RETURN
-7640 IF V = 5 AND N = 17 AND F(9) = 0 THEN PRINT "TAPEZ LE CODE 4 CHIFFRES." : RETURN
-7650 IF V = 2 AND N = 18 AND F(9) = 0 THEN PRINT "ENFERMEE DANS LE COFFRE BLINDE !" : RETURN
+7610 IF (V = 1 OR V = 2) AND N = 35 THEN PRINT "FLACONS H2O/NACL. BAS LES DOIGTS !" : RETURN
+7620 IF V = 1 AND N = 17 AND F%(9) = 0 THEN PRINT "DIGICODE 4 CHIFFRES (EX: TAPER 1234)." : RETURN
+7625 IF V = 1 AND N = 17 AND F%(9) = 1 THEN PRINT "COFFRE OUVERT."; : IF LOC%(8) = 8 THEN PRINT " FIOLE DE POISON DEDANS !";
+7627 IF V = 1 AND N = 17 AND F%(9) = 1 THEN PRINT : RETURN
+7630 IF V = 5 AND F%(9) = 0 AND NU = 4536 THEN F%(9) = 1 : LOC%(8) = 8 : GOTO 7700
+7635 IF V = 5 AND F%(9) = 0 AND NU > 0 THEN POKE 250,3 : CALL 6528 : PRINT "BZZT ! ";NU;" EST INCORRECT !" : RETURN
+7640 IF V = 5 AND N = 17 AND F%(9) = 0 THEN PRINT "TAPEZ LE CODE 4 CHIFFRES." : RETURN
+7650 IF V = 2 AND N = 18 AND F%(9) = 0 THEN PRINT "ENFERMEE DANS LE COFFRE !" : RETURN
 7690 GOSUB 9999 : RETURN
-7700 OI = 11 : OM = 1 : GOSUB 10500 : OI = 12 : GOSUB 10500 : POKE 250,2 : CALL 6656
+7700 OI = 11 : OM = 1 : GOSUB 10500 : OI = 12 : GOSUB 10500 : POKE 250,2 : CALL 6528
 7710 PRINT "BIP-BIP ! LE COFFRE S'OUVRE : FIOLE DE" : PRINT "POISON MORTEL A L'INTERIEUR !" : RETURN
 
 8000 PRINT S$; : PRINT "PERMANENCE (FRANCIS PERRIN)"
@@ -1685,36 +1928,41 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 8040 PRINT "SORTIE : EQUIPE SIX AU SUD (S)."
 8045 RETURN
 8100 IF V = 4 AND (N = 23 OR N = 26 OR N = 1) THEN R = 1 : RETURN
-8110 IF (V = 1 OR V = 6) AND N = 30 AND LOC(4) < 0 THEN PRINT "FRANCIS : 'JE VENDS LA PHOTO SECRETE" : PRINT "POUR 5 FRANCS !'" : RETURN
-8115 IF (V = 1 OR V = 6) AND N = 30 AND LOC(4) = 0 THEN PRINT "FRANCIS : 'LIS LE DOS DE LA PHOTO !'" : RETURN
-8120 IF (V = 7 OR V = 2) AND (N1 = 6 OR N1 = 10 OR N = 6 OR N = 10 OR N = 30) AND LOC(4) < 0 THEN GOTO 8200
+8110 IF (V = 1 OR V = 6) AND (N = 30 OR N = 0) AND LOC%(4) < 0 THEN PRINT "FRANCIS : 'JE VENDS LA PHOTO SECRETE" : PRINT "POUR 5 FRANCS !'" : RETURN
+8115 IF (V = 1 OR V = 6) AND (N = 30 OR N = 0) AND LOC%(4) = 0 THEN PRINT "FRANCIS : 'LIS LE DOS DE LA PHOTO !'" : RETURN
+8120 IF (V = 7 OR V = 2) AND (N1 = 6 OR N1 = 10 OR N = 6 OR N = 10 OR N = 30) AND LOC%(4) < 0 THEN GOTO 8200
 8190 GOSUB 9999 : RETURN
-8200 IF LOC(1) <> 0 THEN PRINT "FRANCIS : 'IL TE FAUT 5 FRANCS !'" : RETURN
-8210 LOC(1) = -1 : LOC(4) = 0 : F(2) = 1 : POKE 250,2 : CALL 6656
-8220 PRINT "VOUS PAYEZ 5F. FRANCIS VOUS DONNE LA" : PRINT "PHOTO DE L'EQUIPE !" : RETURN
+8200 IF LOC%(1) <> 0 THEN PRINT "FRANCIS : 'IL TE FAUT 5 FRANCS !'" : RETURN
+8210 LOC%(1) = -1 : LOC%(4) = 0 : F%(2) = 1 : POKE 250,2 : CALL 6528
+8220 PRINT "PAYE 5F ! VOICI LA PHOTO COLLECTOR !" : RETURN
 
-8500 POKE 250,5 : CALL 6656 : PRINT S$; : PRINT "     VICTOIRE ! ST-JOSEPH LIBERE !" : PRINT S$;
+8500 POKE 250,5 : CALL 6528 : PRINT S$; : PRINT "     VICTOIRE ! ST-JOSEPH LIBERE !" : PRINT S$;
 8525 PRINT "LE G.A.G. ET LUCAS VOUS FELICITENT !"
 8530 PRINT "APPUYEZ SUR UNE TOUCHE POUR REJOUER..."
 8540 GET A$ : RUN
 8600 RETURN
 
-9999 POKE 250,3 : CALL 6656 : PRINT "CELA NE DONNE RIEN ICI. (TAPEZ 'AIDE')" : RETURN
+9999 POKE 250,3 : CALL 6528 : IF V = 6 THEN PRINT "VOUS PARLEZ TOUT SEUL..." : RETURN
+10000 HT = HT + 1 : IF HT > 4 THEN HT = 1
+10002 IF HT = 1 THEN PRINT "BOF... RIEN NE SE PASSE." : RETURN
+10004 IF HT = 2 THEN PRINT "LE G.A.G. RESTE PERPLEXE... (AIDE)" : RETURN
+10006 IF HT = 3 THEN PRINT "VRAIMENT ? ESSAYEZ AUTRE CHOSE !" : RETURN
+10008 PRINT "ST-JOSEPH RESISTE ENCORE !" : RETURN
 
-10000 HGR : POKE 49235,0 : POKE 49232,0 : POKE 49239,0
+10010 HGR : POKE 49235,0 : POKE 49232,0 : POKE 49239,0
 10020 PRINT CHR$(4);"BLOAD ROOM";R;".PIC,A$1360"
 10025 CALL 768 : OM = 1
-10032 IF R = 1 AND LOC(1) = 1 THEN OI = 1 : GOSUB 10500
-10034 IF R = 2 THEN IF F(8) = 0 THEN OI = 2 : GOSUB 10500
-10035 IF R = 3 AND F(3) = 1 THEN OI = 3 : GOSUB 10500 : IF LOC(2) = 3 THEN OI = 4 : GOSUB 10500
-10036 IF R = 3 AND F(3) = 1 AND LOC(3) = 3 THEN OI = 5 : GOSUB 10500
-10037 IF R = 4 AND LOC(5) = 4 THEN OI = 6 : GOSUB 10500
-10038 IF R = 5 THEN IF F(6) = 0 THEN OI = 7 : GOSUB 10500
-10039 IF R = 5 THEN IF LOC(6) = 5 THEN OI = 8 : GOSUB 10500
-10040 IF R = 5 THEN IF LOC(7) = 5 THEN OI = 9 : GOSUB 10500
-10042 IF R = 7 AND F(8) = 0 THEN OI = 10 : GOSUB 10500
-10043 IF R = 8 AND F(9) = 1 THEN OI = 11 : GOSUB 10500 : IF LOC(8) = 8 THEN OI = 12 : GOSUB 10500
-10045 POKE 250,1 : CALL 6656 : GOSUB 13000 : IF PEEK(37) < 20 THEN VTAB 21
+10032 IF R = 1 AND LOC%(1) = 1 THEN OI = 1 : GOSUB 10500
+10034 IF R = 2 THEN IF F%(8) = 0 THEN OI = 2 : GOSUB 10500
+10035 IF R = 3 AND F%(3) = 1 THEN OI = 3 : GOSUB 10500 : IF LOC%(2) = 3 THEN OI = 4 : GOSUB 10500
+10036 IF R = 3 AND F%(3) = 1 AND LOC%(3) = 3 THEN OI = 5 : GOSUB 10500
+10037 IF R = 4 AND LOC%(5) = 4 THEN OI = 6 : GOSUB 10500
+10038 IF R = 5 THEN IF F%(6) = 0 THEN OI = 7 : GOSUB 10500
+10039 IF R = 5 THEN IF LOC%(6) = 5 THEN OI = 8 : GOSUB 10500
+10040 IF R = 5 THEN IF LOC%(7) = 5 THEN OI = 9 : GOSUB 10500
+10042 IF R = 7 AND F%(8) = 0 THEN OI = 10 : GOSUB 10500
+10043 IF R = 8 AND F%(9) = 1 THEN OI = 11 : GOSUB 10500 : IF LOC%(8) = 8 THEN OI = 12 : GOSUB 10500
+10045 POKE 250,1 : CALL 6528 : GOSUB 13000 : IF PEEK(37) < 20 THEN VTAB 21
 10046 RETURN
 
 10500 POKE 250,OI : POKE 251,OM : POKE 252,1 : CALL 2048 : RETURN
@@ -1728,60 +1976,89 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 10635 IF N = 34 THEN OB = 7 : OI = 9
 10640 IF N = 18 THEN OB = 8 : OI = 12
 10645 IF OB = 0 THEN RETURN
-10650 IF OB = 5 AND R = 4 AND F(5) = 0 THEN PK = 1 : PRINT "MICHU : 'ON DEMANDE POLIMENT !'" : RETURN
-10655 IF LOC(OB) <> R THEN RETURN
-10660 LOC(OB) = 0 : OM = 0 : GOSUB 10500 : PK = 1
-10665 IF OB = 1 THEN PRINT "VOUS PRENEZ LA PIECE DE 5 FRANCS !"
-10670 IF OB = 2 THEN PRINT "VOUS PRENEZ LA CALCULATRICE !"
-10672 IF OB = 3 THEN PRINT "VOUS PRENEZ LES CIGARETTES !"
-10674 IF OB = 5 THEN F(13) = 1 : PRINT "VOUS ENFILEZ LA BLOUSE BLANCHE !"
-10676 IF OB = 6 THEN PRINT "VOUS PRENEZ LE CARNET DU G.A.G. !"
-10678 IF OB = 7 THEN PRINT "VOUS PRENEZ LE PETARD !"
-10680 IF OB = 8 THEN PRINT "VOUS PRENEZ LA FIOLE DE POISON !"
-10685 POKE 250,2 : CALL 6656 : RETURN
+10650 IF OB = 5 AND R = 4 AND F%(5) = 0 THEN PK = 1 : PRINT "MICHU : 'ON DEMANDE POLIMENT !'" : RETURN
+10655 IF LOC%(OB) <> R THEN RETURN
+10660 LOC%(OB) = 0 : OM = 0 : GOSUB 10500 : PK = 1
+10665 IF OB = 1 THEN PRINT "PRIS : PIECE DE 5 FRANCS !"
+10670 IF OB = 2 THEN PRINT "PRIS : CALCULATRICE !"
+10672 IF OB = 3 THEN PRINT "PRIS : CIGARETTES !"
+10674 IF OB = 5 THEN F%(13) = 1 : PRINT "VOUS ENFILEZ LA BLOUSE BLANCHE !"
+10676 IF OB = 6 THEN PRINT "PRIS : CARNET DU G.A.G. !"
+10678 IF OB = 7 THEN PRINT "PRIS : PETARD !"
+10680 IF OB = 8 THEN PRINT "PRIS : FIOLE DE POISON !"
+10685 POKE 250,2 : CALL 6528 : RETURN
 
-10800 IF (V = 1 OR V = 3) AND N = 6 AND LOC(4) = 0 THEN F(10) = 1 : PRINT "DOS PHOTO : 'CASIER 14 - CODE 357'." : IK = 1 : RETURN
-10820 IF (V = 1 OR V = 3) AND N = 33 AND (LOC(6) = 0 OR (R = 5 AND LOC(6) = 5)) THEN F(14) = 1 : PRINT "CARNET : 'CODE LABO = (SALLE D'ANGLAIS)" : PRINT "X 42 !'" : IK = 1 : RETURN
-10830 IF V = 7 AND N = 12 AND LOC(2) = 0 THEN GOTO 10880
-10840 IF V = 1 AND N = 21 AND F(7) = 1 THEN PRINT "CLE GRAVEE : 'SALLE 108 - GERARD'." : IK = 1 : RETURN
-10850 IF V = 1 AND N = 32 AND F(13) = 1 THEN PRINT "BLOUSE BLANCHE REGLEMENTAIRE." : IK = 1 : RETURN
-10860 IF V = 1 AND N = 34 AND LOC(7) = 0 THEN PRINT "PETARD A MECHE POUR DIVERSION." : IK = 1 : RETURN
-10865 IF V = 1 AND N = 36 AND R > 1 THEN PRINT "RIEN DE PARTICULIER PAR TERRE." : IK = 1 : RETURN
-10870 IF V = 16 THEN PRINT "GARDEZ CELA DANS VOTRE SAC !" : IK = 1 : RETURN
+10800 IF (V = 1 OR V = 3) AND N = 6 AND LOC%(4) = 0 THEN F%(10) = 1 : PRINT "DOS PHOTO : 'CASIER 14 - CODE 357'." : IK = 1 : RETURN
+10820 IF (V = 1 OR V = 3) AND N = 33 AND (LOC%(6) = 0 OR (R = 5 AND LOC%(6) = 5)) THEN F%(14) = 1 : PRINT "CARNET : 'CODE LABO = (SALLE D'ANGLAIS)" : PRINT "X 42 !'" : IK = 1 : RETURN
+10830 IF V = 7 AND (N = 12 OR N = 17) THEN GOTO 10878
+10835 IF V = 19 THEN GOTO 10890
+10840 IF V = 1 AND N = 21 AND F%(7) = 1 THEN F%(11) = 1 : PRINT "CLE GRAVEE : 'SALLE 108 - GERARD'." : IK = 1 : RETURN
+10842 IF V = 1 AND N = 32 AND F%(13) = 1 THEN PRINT "BLOUSE BLANCHE DE CHIMIE." : IK = 1 : RETURN
+10844 IF V = 1 AND N = 34 AND LOC%(7) = 0 THEN PRINT "PETARD POUR FAIRE DIVERSION." : IK = 1 : RETURN
+10846 IF V = 1 AND N = 36 AND R > 1 THEN PRINT "RIEN D'AUTRE PAR TERRE." : IK = 1 : RETURN
+10848 IF N = 38 THEN PRINT "TUUUT-TUTUTUUU ! 'POPCORN' EN TETE !" : IK = 1 : RETURN
+10850 IF N = 40 THEN PRINT "CHUT ! G.A.G. = SECRET DEFENSE !" : IK = 1 : RETURN
+10852 IF N = 39 THEN PRINT "LUNETTES ET CHIGNON IMPECCABLES !" : IK = 1 : RETURN
+10854 IF N = 19 AND R <> 6 THEN PRINT "GERARD EST EN SALLE 108 !" : IK = 1 : RETURN
+10856 IF V = 8 AND (N = 15 OR N = 30 OR N = 31) THEN PRINT "HEHO ! C'EST UN ALLIE !" : IK = 1 : RETURN
+10858 IF V = 20 THEN IK = 1 : PRINT "VOUS DANSEZ SUR 'POPCORN' !" : RETURN
+10860 IF V = 21 THEN IK = 1 : PRINT "FUMER TUE ! GARDEZ VOS FORCES !" : RETURN
+10862 IF V = 22 THEN IK = 1 : PRINT "PAS DE SIESTE EN MISSION !" : RETURN
+10864 IF V = 23 AND R <> 4 THEN IK = 1 : PRINT "PAS DE GOUTER ! AU BOULOT !" : RETURN
+10866 IF V = 24 THEN IK = 1 : PRINT "HOP ! BELLE DETENTE !" : RETURN
+10868 IF V = 25 THEN IK = 1 : PRINT "OH LA ! ON GARDE SES DISTANCES !" : RETURN
+10870 IF V = 26 THEN IK = 1 : PRINT "COURAGE ! LE G.A.G. COMPTE SUR VOUS !" : RETURN
+10872 IF V = 27 THEN IK = 1 : PRINT "CA SENT LE ROUSSI..." : RETURN
+10874 IF V = 16 THEN PRINT "GARDEZ CELA DANS VOTRE SAC !" : IK = 1 : RETURN
 10875 RETURN
-10880 IK = 1 : IF F(11) = 0 OR F(14) = 0 THEN PRINT "MANQUE UNE DONNEE (SALLE OU FORMULE)." : RETURN
-10885 F(15) = 1 : POKE 250,2 : CALL 6656 : PRINT "BIP ! CALCUL : 108 X 42 = 4536 !" : RETURN
+10878 IK = 1 : IF LOC%(2) <> 0 THEN PRINT "FAUT LA CALCULATRICE (CASIER 14) !" : RETURN
+10880 IF F%(11) = 0 THEN PRINT "MANQUE NUMERO SALLE (PANNEAU/CLE)." : RETURN
+10882 IF F%(14) = 0 THEN PRINT "MANQUE LA FORMULE (CARNET) !" : RETURN
+10885 F%(15) = 1 : POKE 250,2 : CALL 6528 : PRINT "BIP ! CALCUL : 108 X 42 = 4536 !" : RETURN
+10890 IK = 1 : IF LOC%(2) <> 0 THEN PRINT "FAUT LA CALCULATRICE (CASIER 14) !" : RETURN
+10892 IF OC = 1 THEN RS = AP + BP : OS$ = "+"
+10893 IF OC = 2 THEN RS = AP - BP : OS$ = "-"
+10894 IF OC = 3 THEN RS = AP * BP : OS$ = "X"
+10895 IF OC = 4 AND BP = 0 THEN POKE 250,3 : CALL 6528 : PRINT "DIV/0 ! MEME GERARD N'OSE PAS !" : RETURN
+10896 IF OC = 4 THEN RS = INT(AP / BP * 100 + .5) / 100 : OS$ = "/"
+10897 POKE 250,2 : CALL 6528 : PRINT "BIP ! ";AP;" ";OS$;" ";BP;" = ";RS
+10898 IF INT(RS + .5) = 4536 THEN F%(15) = 1 : PRINT "-> TIENS ! C'EST LE CODE DU LABO !"
+10899 RETURN
 
 11000 RESTORE : VC = 0
 11020 READ W$,C : IF W$ = "END" THEN 11040
-11030 VC = VC + 1 : VN$(VC) = W$ : VC(VC) = C : GOTO 11020
+11030 VC = VC + 1 : VN$(VC) = W$ : VC%(VC) = C : GOTO 11020
 11040 NC = 0
 11050 READ W$,C : IF W$ = "END" THEN RETURN
-11060 NC = NC + 1 : NN$(NC) = W$ : NC(NC) = C : GOTO 11050
+11060 NC = NC + 1 : NN$(NC) = W$ : NC%(NC) = C : GOTO 11050
 
-12000 DATA REGARDER,1,EXAMINER,1,INSPECTER,1,VOIR,1,OBSERVER,1,CHERCHER,1,FOUILLER,1,LOOK,1
-12010 DATA PRENDRE,2,RAMASSER,2,VOLER,2,ATTRAPER,2,ENFILER,2,PORTER,2,TAKE,2,GET,2
-12020 DATA LIRE,3,DECHIFFRER,3,CONSULTER,3,READ,3
-12030 DATA ALLER,4,ENTRER,4,SORTIR,4,REVENIR,4,RETOUR,4,DESCENDRE,4,MONTER,4,MARCHER,4,GO,4
-12040 DATA OUVRIR,5,DEVERROUILLER,5,FORCER,5,TAPER,5,COMPOSER,5,DIRE,5,REPONDRE,5,OPEN,5
-12050 DATA PARLER,6,DISCUTER,6,INTERROGER,6,RECRUTER,6,DEMANDER,6,CONVAINCRE,6,SALUER,6,TALK,6
-12060 DATA DONNER,7,OFFRIR,7,ACHETER,7,PAYER,7,MONTRER,7,UTILISER,7,VERSER,7,METTRE,7,CALCULER,7,GIVE,7,USE,7
-12070 DATA TUER,8,ASSASSINER,8,ELIMINER,8,ATTAQUER,8,FRAPPER,8,EMPOISONNER,8,KILL,8
-12080 DATA CRIER,9,HURLER,9,ECRIRE,10,TAGUER,10,DISTRAIRE,11,DETOURNER,11,OCCUPER,11,AIDER,11
-12102 DATA POSER,16,DEPOSER,16,LAISSER,16,LANCER,17,JETER,17,ALLUMER,17,BALANCER,17,SIFFLER,18,APPELER,18,END,0
+12000 DATA REGARDER,1,EXAMINER,1,INSPECTER,1,VOIR,1,OBSERVER,1,CHERCHER,1,FOUILLER,1,LOOK,1,OBS,1,X,1
+12010 DATA PRENDRE,2,RAMASSER,2,VOLER,2,ATTRAPER,2,ENFILER,2,PORTER,2,SAISIR,2,TAKE,2,GET,2
+12020 DATA LIRE,3,DECHIFFRER,3,CONSULTER,3,FEUILLETER,3,READ,3
+12030 DATA ALLER,4,ENTRER,4,SORTIR,4,REVENIR,4,RETOUR,4,DESCENDRE,4,MONTER,4,MARCHER,4,COURIR,4,GO,4
+12040 DATA OUVRIR,5,DEVERROUILLER,5,FORCER,5,TAPER,5,COMPOSER,5,DIRE,5,REPONDRE,5,ESSAYER,5,OPEN,5
+12050 DATA PARLER,6,DISCUTER,6,INTERROGER,6,RECRUTER,6,DEMANDER,6,CONVAINCRE,6,SALUER,6,BONJOUR,6,SALUT,6,COUCOU,6,MERCI,6,TALK,6
+12060 DATA DONNER,7,OFFRIR,7,ACHETER,7,PAYER,7,MONTRER,7,UTILISER,7,VERSER,7,METTRE,7,CALCULER,7,CALC,7,GIVE,7,USE,7
+12070 DATA TUER,8,ASSASSINER,8,ELIMINER,8,ATTAQUER,8,FRAPPER,8,EMPOISONNER,8,COGNER,8,CASSER,8,KILL,8
+12080 DATA CRIER,9,HURLER,9,INSULTER,9,ENGUEULER,9,INJURIER,9,PROVOQUER,9
+12090 DATA ECRIRE,10,TAGUER,10,DESSINER,10,GRAVER,10,DISTRAIRE,11,DETOURNER,11,OCCUPER,11,AIDER,11
+12100 DATA POSER,16,DEPOSER,16,LAISSER,16,LANCER,17,JETER,17,ALLUMER,17,BALANCER,17,TIRER,17,SIFFLER,18,APPELER,18
+12110 DATA DANSER,20,CHANTER,20,FREDONNER,20,RIRE,20,RIGOLER,20,FUMER,21,DORMIR,22,SIESTER,22,ATTENDRE,22
+12120 DATA BOIRE,23,MANGER,23,GOUTER,23,SIROTER,23,SAUTER,24,GRIMPER,24,EMBRASSER,25,PLEURER,26,RALER,26,PENSER,27,REFLECHIR,27,END,0
 
-12500 DATA PORTE,1,DOOR,1,FENETRE,2,WINDOW,2,TABLES,3,TABLE,3,PUPITRE,3,PUPITRES,3,BUREAU,3
-12510 DATA TABLEAU,4,NOMS,5,NOM,5,PHOTO,6,POLAROID,6,PANNEAU,7,AFFICHE,7,AVIS,7,REGLEMENT,7
-12520 DATA MUR,8,GRAFFITI,9,PIECE,10,ARGENT,10,FRANC,10,FRANCS,10,5F,10
-12530 DATA CASIER,11,CASIERS,11,CADENAS,11,CALCULATRICE,12,CALCULETTE,12,CARTABLE,13,SAC,13
-12540 DATA CIGARETTES,14,CIGARETTE,14,PAQUET,14,CLOPES,14,CLOPE,14
-12550 DATA LUCAS,15,CAMARADE,15,ELEVE,15,COPAIN,15,GAG,15,COMPLICE,15
+12500 DATA PORTE,1,DOOR,1,FENETRE,2,WINDOW,2,VITRE,2,TABLES,3,TABLE,3,PUPITRE,3,PUPITRES,3,BUREAU,3,CHAISE,3
+12510 DATA TABLEAU,4,CRAIE,4,NOMS,5,NOM,5,PHOTO,6,POLAROID,6,PANNEAU,7,AFFICHE,7,AVIS,7,REGLEMENT,7
+12520 DATA MUR,8,GRAFFITI,9,GRAFFITIS,9,TAG,9,PIECE,10,ARGENT,10,FRANC,10,FRANCS,10,5F,10,SOUS,10,FRIC,10
+12530 DATA CASIER,11,CASIERS,11,CADENAS,11,SERRURE,11,CALCULATRICE,12,CALCULETTE,12,CALCU,12,CARTABLE,13,SAC,13
+12540 DATA CIGARETTES,14,CIGARETTE,14,PAQUET,14,CLOPES,14,CLOPE,14,TABAC,14
+12550 DATA LUCAS,15,CAMARADE,15,ELEVE,15,COPAIN,15,POTE,15,AMI,15
 12560 DATA KLAUS,16,PION,16,SURVEILLANT,16,ARMOIRE,17,PLACARD,17,COFFRE,17,DIGICODE,17,CODE,17
-12570 DATA POISON,18,FIOLE,18,ACIDE,18,ARME,18,GERARD,19,PROF,19,PROFESSEUR,19,ORDURE,19,FUMIER,19
+12570 DATA POISON,18,FIOLE,18,ACIDE,18,ARME,18,GERARD,19,PROF,19,PROFESSEUR,19,ORDURE,19,FUMIER,19,ANGLAIS,19
 12580 DATA TASSE,20,THE,20,CAFE,20,CLE,21,PASSE,21,NORD,22,N,22,SUD,23,S,23,EST,24,E,24,OUEST,25,O,25,W,25
 12600 DATA SALLE,26,EQUIPE,26,CLASSE,26,COUR,27,PREAU,27,LABO,28,CHIMIE,28,SCIENCES,28,COULOIR,29
 12605 DATA FRANCIS,30,PERRIN,30,CHEF,30,PERMANENCE,30,PERM,30
-12607 DATA MICHU,31,CONCIERGE,31,LOGE,31,BLOUSE,32,CARNET,33,CAHIER,33,PETARD,34,REACTIFS,35,SOL,36,PARTERRE,36,TERRE,36,END,0
+12607 DATA MICHU,31,CONCIERGE,31,LOGE,31,BLOUSE,32,CARNET,33,CAHIER,33,PETARD,34,REACTIFS,35,SOL,36,PARTERRE,36,TERRE,36
+12610 DATA THEIERE,37,BOULE,37,TISANE,37,POPCORN,38,MUSIQUE,38,CHANSON,38,LUNETTES,39,CHIGNON,39,GAG,40,MISSION,40,END,0
 
 13000 CR = PEEK(37) : CH = PEEK(36) : POKE 34,0
 13010 VTAB 1 : HTAB 1 : CALL -868 : PRINT "LIEU : ";
@@ -1797,19 +2074,19 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 13027 IF R = 10 THEN PRINT "VICTOIRE !";
 13028 PRINT
 13030 VTAB 2 : HTAB 1 : CALL -868 : PRINT "SAC  : "; : K = 0
-13032 IF LOC(1) = 0 THEN PRINT "5F "; : K = 1
-13033 IF LOC(4) = 0 THEN PRINT "PHO "; : K = 1
-13034 IF LOC(2) = 0 THEN PRINT "CLC "; : K = 1
-13035 IF LOC(3) = 0 THEN PRINT "CIG "; : K = 1
-13036 IF F(13) = 1 THEN PRINT "BLO "; : K = 1
-13037 IF LOC(6) = 0 THEN PRINT "CAR "; : K = 1
-13038 IF LOC(7) = 0 THEN PRINT "PET "; : K = 1
-13039 IF F(7) = 1 THEN PRINT "PAS "; : K = 1
-13040 IF LOC(8) = 0 THEN PRINT "FIO "; : K = 1
+13032 IF LOC%(1) = 0 THEN PRINT "5F "; : K = 1
+13033 IF LOC%(4) = 0 THEN PRINT "PHO "; : K = 1
+13034 IF LOC%(2) = 0 THEN PRINT "CLC "; : K = 1
+13035 IF LOC%(3) = 0 THEN PRINT "CIG "; : K = 1
+13036 IF F%(13) = 1 THEN PRINT "BLO "; : K = 1
+13037 IF LOC%(6) = 0 THEN PRINT "CAR "; : K = 1
+13038 IF LOC%(7) = 0 THEN PRINT "PET "; : K = 1
+13039 IF F%(7) = 1 THEN PRINT "PAS "; : K = 1
+13040 IF LOC%(8) = 0 THEN PRINT "FIO "; : K = 1
 13042 IF K = 0 THEN PRINT "RIEN";
 13044 PRINT
 13050 VTAB 3 : HTAB 1 : CALL -868 : PRINT "ALLIE: ";
-13052 IF F(6) = 1 THEN PRINT "LUCAS (GAG)"; : GOTO 13056
+13052 IF F%(6) = 1 THEN PRINT "LUCAS (GAG)"; : GOTO 13056
 13054 PRINT "AUCUN";
 13056 PRINT "   [RET]=VUE/TXT"
 13060 VTAB 4 : HTAB 1 : PRINT "---------------------------------------";
@@ -1826,11 +2103,8 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 14040 T$ = "" : FOR I = 1 TO LEN(RE$) : C = ASC(MID$(RE$,I,1)) : IF C >= 97 AND C <= 122 THEN C = C - 32
 14060 T$ = T$ + CHR$(C) : NEXT I : RE$ = T$
 14080 IF LEFT$(RE$,1) = " " THEN RE$ = MID$(RE$,2) : IF RE$ <> "" THEN 14080
+14082 IF LEN(RE$) > 1 THEN IF RIGHT$(RE$,1) = " " THEN RE$ = LEFT$(RE$,LEN(RE$) - 1) : GOTO 14082
 14085 IF RE$ = "" THEN 14000
-14090 IF RE$ = "AIDE" OR RE$ = "HELP" OR RE$ = "?" THEN V = 12 : RETURN
-14100 IF RE$ = "I" OR RE$ = "INV" OR RE$ = "INVENTAIRE" THEN V = 13 : RETURN
-14105 IF RE$ = "SAUVE" OR RE$ = "SAUVER" OR RE$ = "SAUVEGARDER" OR RE$ = "SAVE" THEN V = 14 : SV$ = "GAG.SAV" : RETURN
-14110 IF RE$ = "CHARGE" OR RE$ = "CHARGER" OR RE$ = "REPRENDRE" OR RE$ = "LOAD" THEN V = 15 : SV$ = "GAG.SAV" : RETURN
 14120 IF RE$ = "L" OR RE$ = "LOOK" OR RE$ = "REGARDER" OR RE$ = "OBSERVER" THEN FL = 1 : RETURN
 14130 IF RE$ = "N" OR RE$ = "NORD" THEN V = 4 : N = 22 : RETURN
 14140 IF RE$ = "S" OR RE$ = "SUD" THEN V = 4 : N = 23 : RETURN
@@ -1839,25 +2113,33 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 14170 IF RE$ = "REVENIR" OR RE$ = "RETOUR" THEN V = 4 : N = 26 : RETURN
 14172 IF RE$ = "SIFFLER" THEN V = 18 : N = 15 : RETURN
 14174 IF RE$ = "CALCULER" THEN V = 7 : N = 12 : RETURN
-14180 P = 0 : FOR I = 1 TO LEN(RE$) : IF MID$(RE$,I,1) = " " THEN P = I : I = LEN(RE$)
+14175 EX$ = RE$ : IF LEFT$(EX$,9) = "CALCULER " THEN EX$ = MID$(EX$,10)
+14176 IF LEFT$(EX$,5) = "CALC " THEN EX$ = MID$(EX$,6)
+14177 T$ = "" : IF EX$ = "" THEN 14182
+14178 FOR I = 1 TO LEN(EX$) : CH$ = MID$(EX$,I,1) : IF CH$ <> " " AND CH$ <> "=" THEN T$ = T$ + CH$
+14179 NEXT I : IF LEN(T$) < 3 THEN 14182
+14180 FOR I = 2 TO LEN(T$) - 1 : CH$ = MID$(T$,I,1) : OC = (CH$ = "+") + 2 * (CH$ = "-") + 3 * (CH$ = "*" OR CH$ = "X") + 4 * (CH$ = "/") : IF OC > 0 THEN GOTO 14430
+14181 NEXT I
+14182 P = 0 : FOR I = 1 TO LEN(RE$) : IF MID$(RE$,I,1) = " " THEN P = I : I = LEN(RE$)
 14185 NEXT I
 14190 IF P = 0 THEN GOSUB 14400 : IF DG = 1 THEN V = 5 : NU = VAL(RE$) : RETURN
-14200 IF P <= 1 THEN PRINT "PRECISEZ VERBE + NOM (EX: LIRE PANNEAU)" : GOTO 14000
+14192 IF P = 0 THEN V$ = RE$ : R$ = "" : GOTO 14212
 14210 V$ = LEFT$(RE$,P - 1) : R$ = MID$(RE$,P + 1)
 14212 IF V$ = "AIDE" OR V$ = "HELP" OR V$ = "?" THEN V = 12 : RETURN
-14214 IF V$ = "I" OR V$ = "INV" OR V$ = "INVENTAIRE" THEN V = 13 : RETURN
+14214 IF V$ = "I" OR V$ = "INV" OR V$ = "INVENTAIRE" OR V$ = "SAC" THEN V = 13 : RETURN
 14216 IF V$ = "SAUVE" OR V$ = "SAUVER" OR V$ = "SAUVEGARDER" OR V$ = "SAVE" THEN V = 14 : GOSUB 14490 : RETURN
 14218 IF V$ = "CHARGE" OR V$ = "CHARGER" OR V$ = "REPRENDRE" OR V$ = "LOAD" THEN V = 15 : GOSUB 14490 : RETURN
-14220 FOR I = 1 TO VC : IF V$ = VN$(I) THEN V = VC(I) : I = VC
-14230 NEXT I
+14220 FOR I = 1 TO VC : IF V$ = VN$(I) THEN V = VC%(I) : I = VC
+14230 NEXT I : IF P = 0 THEN IF V = 6 OR V = 7 OR V = 9 OR V >= 18 THEN RETURN
+14235 IF P = 0 AND V > 0 THEN PRINT "PRECISEZ : ";V$;" + NOM" : GOTO 14000
 14240 IF V = 0 THEN PRINT "VERBE INCONNU : ";V$ : GOTO 14000
 14250 W$ = "" : R$ = R$ + " "
 14260 FOR I = 1 TO LEN(R$) : CH$ = MID$(R$,I,1)
 14270 IF CH$ <> " " AND CH$ <> "'" THEN W$ = W$ + CH$ : GOTO 14330
 14280 IF W$ = "" THEN 14330
 14290 GOSUB 14450 : IF W$ = "" THEN 14330
-14300 FOR K = 1 TO NC : IF W$ = NN$(K) THEN C = NC(K) : N = C : IF N1 = 0 THEN N1 = C : GOTO 14315
-14310 IF W$ = NN$(K) THEN N2 = NC(K) : K = NC
+14300 FOR K = 1 TO NC : IF W$ = NN$(K) THEN C = NC%(K) : N = C : IF N1 = 0 THEN N1 = C : GOTO 14315
+14310 IF W$ = NN$(K) THEN N2 = NC%(K) : K = NC
 14315 NEXT K : W$ = ""
 14330 NEXT I
 14340 IF NU > 0 AND (V = 4 OR V = 10) THEN V = 5
@@ -1865,57 +2147,148 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 14360 RETURN
 14400 DG = 1 : FOR I = 1 TO LEN(RE$) : C = ASC(MID$(RE$,I,1)) : IF C < 48 OR C > 57 THEN DG = 0
 14410 NEXT I : RETURN
+14420 DG = 1 : IF LEN(W$) = 0 THEN DG = 0 : RETURN
+14422 DN = 0 : FOR J = 1 TO LEN(W$) : C = ASC(MID$(W$,J,1)) : IF C >= 48 AND C <= 57 THEN DN = 1 : GOTO 14426
+14424 IF C <> 46 THEN DG = 0
+14426 NEXT J : IF DN = 0 THEN DG = 0
+14428 RETURN
+14430 W$ = LEFT$(T$,I - 1) : GOSUB 14420 : IF DG = 0 THEN 14181
+14432 AP = VAL(W$) : W$ = MID$(T$,I + 1) : GOSUB 14420 : IF DG = 0 THEN 14181
+14434 BP = VAL(W$) : V = 19 : N = 12 : RETURN
 14450 DG = 1 : FOR J = 1 TO LEN(W$) : C = ASC(MID$(W$,J,1)) : IF C < 48 OR C > 57 THEN DG = 0
 14460 NEXT J : IF DG = 1 THEN NU = VAL(W$) : W$ = "" : RETURN
 14470 IF W$ = "LE" OR W$ = "LA" OR W$ = "LES" OR W$ = "L" OR W$ = "UN" OR W$ = "UNE" OR W$ = "DES" OR W$ = "DU" OR W$ = "DE" THEN W$ = ""
 14475 IF W$ = "D" OR W$ = "A" OR W$ = "AU" OR W$ = "DANS" OR W$ = "SUR" OR W$ = "AVEC" OR W$ = "CHEZ" OR W$ = "EN" THEN W$ = ""
 14480 RETURN
-14490 SV$ = "" : FOR I = 1 TO LEN(R$) : C = ASC(MID$(R$,I,1)) : IF (C >= 65 AND C <= 90) OR (C >= 48 AND C <= 57) THEN SV$ = SV$ + CHR$(C)
+14490 IF R$ = "" THEN SV$ = "GAG.SAV" : RETURN
+14491 SV$ = "" : FOR I = 1 TO LEN(R$) : C = ASC(MID$(R$,I,1)) : IF (C >= 65 AND C <= 90) OR (C >= 48 AND C <= 57) THEN SV$ = SV$ + CHR$(C)
 14492 NEXT I : IF SV$ = "" THEN SV$ = "GAG.SAV" : RETURN
 14494 SV$ = LEFT$(SV$,8) + ".SAV" : RETURN
 
 14500 PRINT "INVENTAIRE : "; : K = 0
-14530 IF LOC(1) = 0 THEN PRINT "5F "; : K = 1
-14535 IF LOC(4) = 0 THEN PRINT "PHOTO "; : K = 1
-14540 IF LOC(2) = 0 THEN PRINT "CALCULATRICE "; : K = 1
-14545 IF LOC(3) = 0 THEN PRINT "CIGARETTES "; : K = 1
-14550 IF F(13) = 1 THEN PRINT "BLOUSE "; : K = 1
-14555 IF LOC(6) = 0 THEN PRINT "CARNET "; : K = 1
-14560 IF LOC(7) = 0 THEN PRINT "PETARD "; : K = 1
-14565 IF F(7) = 1 THEN PRINT "PASSE-108 "; : K = 1
-14570 IF LOC(8) = 0 THEN PRINT "FIOLE "; : K = 1
-14580 IF F(6) = 1 THEN PRINT "[LUCAS] "; : K = 1
+14530 IF LOC%(1) = 0 THEN PRINT "5F "; : K = 1
+14535 IF LOC%(4) = 0 THEN PRINT "PHOTO "; : K = 1
+14540 IF LOC%(2) = 0 THEN PRINT "CALCULATRICE "; : K = 1
+14545 IF LOC%(3) = 0 THEN PRINT "CIGARETTES "; : K = 1
+14550 IF F%(13) = 1 THEN PRINT "BLOUSE "; : K = 1
+14555 IF LOC%(6) = 0 THEN PRINT "CARNET "; : K = 1
+14560 IF LOC%(7) = 0 THEN PRINT "PETARD "; : K = 1
+14565 IF F%(7) = 1 THEN PRINT "PASSE-108 "; : K = 1
+14570 IF LOC%(8) = 0 THEN PRINT "FIOLE "; : K = 1
+14580 IF F%(6) = 1 THEN PRINT "[LUCAS] "; : K = 1
 14590 IF K = 0 THEN PRINT "(VIDE)";
 14600 PRINT : RETURN
 
-15000 PRINT "DIRECTIONS : N, S, E, O | [RET]=VUE/TXT"
-15020 PRINT "VERBES : EXAMINER, FOUILLER, LIRE,"
-15025 PRINT " PRENDRE, OUVRIR, TAPER, PARLER, DONNER"
-15035 PRINT " ACHETER, CALCULER, LANCER, SIFFLER,"
-15040 PRINT " DISTRAIRE, VERSER, TUER | SAUVER/LOAD" : RETURN
+15000 PRINT "N/S/E/O, [RET]=VUE/TXT, I=SAC, SAUVER"
+15020 PRINT "VERBES : EXAMINER, FOUILLER, LIRE, TAPER"
+15025 PRINT " PRENDRE, OUVRIR, PARLER, DONNER, LANCER"
+15035 PRINT " CALCULER (42*108), SIFFLER, DISTRAIRE" : RETURN
 
 16000 ONERR GOTO 16095
 16020 PRINT CHR$(4);"OPEN ";SV$ : PRINT CHR$(4);"CLOSE ";SV$ : PRINT CHR$(4);"DELETE ";SV$
 16040 PRINT CHR$(4);"OPEN ";SV$ : PRINT CHR$(4);"WRITE ";SV$ : PRINT R
-16070 FOR I = 1 TO 16 : PRINT F(I) : NEXT I
-16075 FOR I = 1 TO 8 : PRINT LOC(I) : NEXT I
-16080 PRINT CHR$(4);"CLOSE ";SV$ : POKE 216,0 : PRINT "SAUVE DISQUE : ";SV$;" !" : RETURN
-16095 POKE 216,0 : PRINT CHR$(4);"CLOSE" : PRINT "ERREUR SAUVEGARDE !" : RETURN
+16070 FOR I = 1 TO 16 : PRINT F%(I) : NEXT I
+16075 FOR I = 1 TO 8 : PRINT LOC%(I) : NEXT I
+16080 PRINT CHR$(4);"CLOSE ";SV$ : POKE 216,0 : PRINT "SAUVE DISQUE : ";SV$;" !" : GOTO 240
+16095 POKE 216,0 : PRINT CHR$(4);"CLOSE" : PRINT "ERREUR SAUVEGARDE !" : GOTO 240
 
 16500 ONERR GOTO 16600
+16510 PRINT CHR$(4);"VERIFY ";SV$
 16520 PRINT CHR$(4);"OPEN ";SV$ : PRINT CHR$(4);"READ ";SV$ : INPUT R
-16550 FOR I = 1 TO 16 : INPUT F(I) : NEXT I
-16555 FOR I = 1 TO 8 : INPUT LOC(I) : NEXT I
-16560 PRINT CHR$(4);"CLOSE ";SV$ : POKE 216,0 : LR = 0 : TX = 0 : PRINT "CHARGEMENT OK (";SV$;") !" : RETURN
-16600 POKE 216,0 : PRINT CHR$(4);"CLOSE" : PRINT "AUCUNE SAUVEGARDE (";SV$;") !" : RETURN
+16550 FOR I = 1 TO 16 : INPUT F%(I) : NEXT I
+16555 FOR I = 1 TO 8 : INPUT LOC%(I) : NEXT I
+16560 PRINT CHR$(4);"CLOSE ";SV$ : POKE 216,0 : LR = 0 : TX = 0 : PRINT "CHARGEMENT OK (";SV$;") !" : GOTO 220
+16600 POKE 216,0 : PRINT CHR$(4);"CLOSE" : PRINT "AUCUNE SAUVEGARDE (";SV$;") !" : GOTO 240
 
-20000 TEXT : POKE 34,0 : HOME : POKE 250,4 : CALL 6656
+20000 TEXT : POKE 34,0 : HOME : POKE 250,4 : CALL 6528
 20020 VTAB 6 : PRINT S$; : PRINT "           MISSION ECHOUEE !" : PRINT S$;
-20050 PRINT : PRINT "D'UN RAYON LASER IMPITOYABLE, LE G.A.G." : PRINT "VOUS DESINTEGRE SUR PLACE..."
-20070 PRINT : PRINT "VOULEZ-VOUS REESSAYER (O/N) ?"
+20050 PRINT : PRINT "RAYON LASER DU G.A.G. : DESINTEGRE !"
+20070 PRINT : PRINT "REESSAYER (O/N) ?"
 20080 GET A$ : IF A$ = "N" OR A$ = "n" THEN PRINT : PRINT "CHICKEN !" : END
 20100 RUN
 """
+
+
+def _compact_bas(src: str) -> str:
+    """Compacte les espaces et fusionne les lignes sequentielles sures pour Applesoft."""
+    raw_lines = [ln.strip() for ln in src.splitlines() if ln.strip()]
+    refs = set()
+    for raw in raw_lines:
+        for m in re.finditer(r'(?:GOTO|GOSUB)\s*(\d+(?:\s*,\s*\d+)*)', raw, re.I):
+            for num in re.findall(r'\d+', m.group(1)):
+                refs.add(int(num))
+        for m in re.finditer(r'THEN\s*(\d+)', raw, re.I):
+            refs.add(int(m.group(1)))
+
+    def strip_spaces(body: str) -> str:
+        res = []
+        i = 0
+        in_str = False
+        in_data = False
+        while i < len(body):
+            ch = body[i]
+            if ch == '"':
+                in_str = not in_str
+                res.append(ch)
+            elif in_str:
+                res.append(ch)
+            elif in_data:
+                if ch == ':':
+                    in_data = False
+                if ch != ' ':
+                    res.append(ch)
+            else:
+                if body[i:i + 4].upper() == 'DATA':
+                    res.append('DATA')
+                    i += 4
+                    while i < len(body) and body[i] == ' ':
+                        i += 1
+                    in_data = True
+                    continue
+                if ch != ' ':
+                    res.append(ch)
+            i += 1
+        return ''.join(res)
+
+    def tail_unsafe(raw_body: str) -> bool:
+        cleaned = re.sub(r'"[^"]*"', '""', raw_body).upper()
+        return bool(re.search(r'\b(?:IF|GOTO|RETURN|END|RUN|ONERR|ON|DATA|REM)\b', cleaned))
+
+    parsed = []
+    for ln in raw_lines:
+        m = re.match(r'^(\d+)\s*(.*)$', ln)
+        parsed.append((int(m.group(1)), m.group(2), strip_spaces(m.group(2))))
+
+    merged = []
+    i = 0
+    while i < len(parsed):
+        lnum, raw_body, body = parsed[i]
+        is_data = body.upper().startswith('DATA') and ':' not in re.sub(r'"[^"]*"', '', body)
+        while i + 1 < len(parsed):
+            n_num, n_raw_body, n_body = parsed[i + 1]
+            if n_num in refs:
+                break
+            n_is_data = n_body.upper().startswith('DATA') and ':' not in re.sub(r'"[^"]*"', '', n_body)
+            if is_data and n_is_data:
+                cand = body + ',' + n_body[4:]
+                if len(cand) <= 190:
+                    body = cand
+                    i += 1
+                    continue
+                break
+            elif (not is_data) and (not n_is_data) and not tail_unsafe(raw_body):
+                cand = body + ':' + n_body
+                if len(cand) <= 190:
+                    body = cand
+                    raw_body = raw_body + ':' + n_raw_body
+                    i += 1
+                    continue
+                break
+            else:
+                break
+        merged.append(f"{lnum} {body}")
+        i += 1
+    return '\n'.join(merged)
 
 
 def build_disk():
@@ -1986,23 +2359,27 @@ def build_disk():
         cat_entries.append((ts_secs[0][0], ts_secs[0][1], tcode, name, len(ts_secs) + len(data_secs)))
 
     add_dos_file("HELLO", "A", bas2dsk.tokenize_program(HELLO_BAS))
-    gag_bas = bas2dsk.tokenize_program(GAG2026_BAS)
-    assert len(gag_bas) <= 19500, f"GAG BASIC trop grand ({len(gag_bas)} o)"
+    add_dos_file("INTRO", "A", bas2dsk.tokenize_program(INTRO_BAS))
+    gag_bas = bas2dsk.tokenize_program(_compact_bas(GAG2026_BAS))
+    assert len(gag_bas) <= 19650, f"GAG BASIC trop grand ({len(gag_bas)} o)"
     add_dos_file("GAG", "A", gag_bas)
 
     add_dos_file("LZ.BIN", "B", assemble_lz_decoder(), load_addr=0x0300, locked=True)
     scenes, sprite_specs = generate_scenes()
+    photo_pics = generate_photo_pics()
     sprite_bin = assemble_sprite_blitter(sprite_specs)
     music_bin = assemble_music_engine()
     max_pic = max(len(s) for s in scenes.values())
     assert len(sprite_bin) <= 0x1360 - 0x0800, f"SPRITE.BIN deborde ($1360): {len(sprite_bin)} o"
-    assert max_pic <= 0x1A00 - 0x1360, f".PIC deborde ($1A00): {max_pic} o"
-    assert len(music_bin) <= 0x2000 - 0x1A00, f"MUSIC.BIN deborde ($2000): {len(music_bin)} o"
-    print(f"RAM map OK: GAG={len(gag_bas)}o ($4001-${0x4001+len(gag_bas):04X}), SPRITE={len(sprite_bin)}o ($0800-${0x0800+len(sprite_bin):04X}), maxPIC={max_pic}o ($1360-${0x1360+max_pic:04X}), MUSIC={len(music_bin)}o ($1A00-${0x1A00+len(music_bin):04X})")
+    assert max_pic <= 0x1980 - 0x1360, f".PIC deborde ($1980): {max_pic} o"
+    assert len(music_bin) <= 0x2000 - 0x1980, f"MUSIC.BIN deborde ($2000): {len(music_bin)} o"
+    print(f"RAM map OK: GAG={len(gag_bas)}o ($4001-${0x4001+len(gag_bas):04X}), SPRITE={len(sprite_bin)}o ($0800-${0x0800+len(sprite_bin):04X}), maxPIC={max_pic}o ($1360-${0x1360+max_pic:04X}), MUSIC={len(music_bin)}o ($1980-${0x1980+len(music_bin):04X})")
     add_dos_file("SPRITE.BIN", "B", sprite_bin, load_addr=0x0800, locked=True)
-    add_dos_file("MUSIC.BIN", "B", music_bin, load_addr=0x1A00, locked=True)
+    add_dos_file("MUSIC.BIN", "B", music_bin, load_addr=0x1980, locked=True)
     for sname, sbytes in scenes.items():
         add_dos_file(sname, "B", sbytes, load_addr=0x1360)
+    for pname, pbytes in photo_pics.items():
+        add_dos_file(pname, "B", pbytes, load_addr=0x6000)
 
     for idx, (tt, ts, tcode, name, total_secs) in enumerate(cat_entries):
         cat_sec = 15 - (idx // 7)

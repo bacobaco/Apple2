@@ -2,26 +2,29 @@
 
 Jeu d'aventure graphique et textuelle en français pour **Apple II+ / Apple //e** (DOS 3.3, HGR 280×160 mixte + 4 lignes texte, bascule texte 24 lignes par `[RETURN]`).
 
-Refonte complète de l'aventure originale [`extracted/GAG2022.bas`](extracted/GAG2022.bas) avec scénario d'enquête étendu à 10 salles, 5 intervenants, sprites dynamiques 6502, analyseur syntaxique à deux compléments et synthétiseur musical 6502 (*Popcorn*).
+Refonte complète de l'aventure originale [`extracted/GAG2022.bas`](extracted/GAG2022.bas) avec scénario d'enquête étendu à 10 salles, 5 intervenants, sprites dynamiques 6502, analyseur syntaxique enrichi (120 verbes / 120 noms, deux compléments), vraie calculatrice de poche intégrée et synthétiseur musical 6502 (*Popcorn*).
 
 ---
 
 ## Démarrage rapide
 
-1. Ouvrir `gag/gag.dsk` dans **AppleWin** (ou tout émulateur Apple //e, lecteur 1).
-2. Booter la disquette : `HELLO` lance automatiquement `RUN GAG`.
+1. Ouvrir [`gag.dsk`](gag.dsk) dans **AppleWin** (ou tout émulateur Apple //e, lecteur 1).
+2. Booter la disquette : `HELLO` lance `INTRO` (`GAG.PIC` avec la musique complète *Popcorn*, puis diaporama aquarelle HGR des bâtiments St-Joseph `PH1.PIC`..`PH15.PIC` synchronisé en double page `$2000`/`$4000` avec *Popcorn* ; appuyer sur une touche à tout moment pour lancer `GAG`).
 3. Commandes de base :
-   - Déplacements : `N`, `S`, `E`, `O` (ou `ALLER ...`, `REVENIR`)
-   - Actions : `EXAMINER`, `FOUILLER`, `LIRE`, `PRENDRE`, `OUVRIR`, `TAPER <CODE>`, `PARLER`, `ACHETER`, `DONNER ... A ...`, `CALCULER`, `SIFFLER`, `LANCER`, `DISTRAIRE`, `VERSER ... DANS ...`, `TUER`
-   - Système : `AIDE` (ou `?`), `I` (`INVENTAIRE`), `[RETURN]` (bascule vue HGR / texte 24 lignes)
-   - Sauvegarde sur la disquette DOS 3.3 courante (`gag.dsk`) : `SAUVER` / `SAUVE` (`GAG.SAV`) ou `SAUVER <NOM>` (`<NOM>.SAV`), puis `CHARGER` / `CHARGE` / `CHARGER <NOM>`
+   - **Déplacements** : `N`, `S`, `E`, `O` (ou `ALLER ...`, `REVENIR` / `RETOUR`)
+   - **Actions** : `EXAMINER`, `FOUILLER`, `LIRE`, `PRENDRE`, `OUVRIR`, `TAPER <CODE>`, `PARLER` (`BONJOUR`, `SALUT`, `MERCI`), `ACHETER`, `DONNER ... A ...`, `CALCULER`, `SIFFLER`, `LANCER`, `DISTRAIRE`, `VERSER ... DANS ...`, `TUER`
+   - **Calculatrice** *(dès qu'elle est dans votre sac)* : tapez directement n'importe quelle opération (`42*108`, `55/99`, `64+98`, avec ou sans `CALCULER` / `CALC` devant), ou `CALCULER CODE` pour le digicode du labo (`4536`)
+   - **Verbes en 1 mot** : `DANSER`, `CHANTER`, `RIRE`, `FUMER`, `DORMIR`, `BOIRE`, `MANGER`, `SAUTER`, `PLEURER`, `PENSER`, `SIFFLER`, `BONJOUR`…
+   - **Système** : `AIDE` (ou `?`), `I` (`INVENTAIRE` / `SAC`), `[RETURN]` (bascule vue HGR / texte 24 lignes)
+   - **Sauvegarde sur la disquette DOS 3.3 courante (`gag.dsk`)** : `SAUVER` / `SAVE` (`GAG.SAV`) ou `SAUVER <NOM>` (`<NOM>.SAV`), puis `CHARGER` / `LOAD` / `CHARGER <NOM>`
 
 ---
 
 ## Architecture du dossier
 
-- [`build_gag.py`](build_gag.py) : générateur complet de la disquette (assembleurs 6502 intégrés, rendu HGR + sprites Pillow, compression LZ77+RLE, tokenisation Applesoft BASIC et écriture DOS 3.3).
-- [`gag.dsk`](gag.dsk) : image disquette bootable prête à l'emploi (`16` fichiers, `234` secteurs occupés / `326` libres).
+- [`build_gag.py`](build_gag.py) : générateur complet de la disquette (assembleurs 6502 intégrés, rendu HGR + sprites Pillow, conversion aquarelle OpenCV des photos, compression LZ77+RLE, compactage/tokenisation Applesoft BASIC et écriture DOS 3.3).
+- [`gag.dsk`](gag.dsk) : image disquette bootable prête à l'emploi (`32` fichiers, `528` secteurs occupés / `32` libres).
+- [`photos/`](photos/) : `15` photos des bâtiments de Saint-Joseph de Reims converties en `PH1.PIC`..`PH15.PIC` sur la disquette.
 - [`extracted/`](extracted/) : extraction des sources historiques (`GAG2022.bas`, `GAG.bas`, `HELLO.bas`, `FID.bas`).
 
 ### Reconstruction et vérification
@@ -39,12 +42,13 @@ python list_cat.py gag/gag.dsk -d --check
 
 | Plage RAM | Fichier | Taille | Rôle |
 | --- | --- | --- | --- |
-| `$0300–$039A` | `LZ.BIN` | `155 o` | Décompresseur LZ77 + RLE 6502 (`$1360` -> `$2000`) |
-| `$0800–$1349` | `SPRITE.BIN` | `2 889 o` | Blitter HGR 6502 pour `12` sprites dynamiques (`CALL 2048`) |
+| `$0300–$039A` | `LZ.BIN` | `155 o` | Décompresseur LZ77 + RLE 6502 (`$1360` -> `$2000` via `CALL 768`, ou `$6000` -> `$2000/$4000` via `CALL 784`) |
+| `$0800–$1348` | `SPRITE.BIN` | `2 889 o` | Blitter HGR 6502 pour `12` sprites dynamiques (`CALL 2048`) |
 | `$1360–$194F` | `*.PIC` | `max 1 519 o` | Scènes compressées (`GAG.PIC` + `ROOM1.PIC`..`ROOM10.PIC`) |
-| `$1A00–$1FE9` | `MUSIC.BIN` | `1 513 o` | Synthétiseur 6502 pulse 25% (*Popcorn* + anim HGR + SFX, `CALL 6656`) |
-| `$2000–$3FFF` | Page HGR 1 | `8 192 o` | Mémoire vidéo haute résolution |
-| `$4001–$8A96` | `GAG` | `19 093 o` | Programme principal Applesoft BASIC |
+| `$1980–$1FEF` | `MUSIC.BIN` | `1 648 o` | Synthétiseur 6502 pulse 25% (*Popcorn* + mode diaporama synchronisé + anim HGR + SFX, `CALL 6528`) |
+| `$2000–$3FFF` | Page HGR 1 | `8 192 o` | Mémoire vidéo haute résolution (Page 1) |
+| `$4001–$8CA1` | `GAG` | `19 616 o` | Programme principal Applesoft BASIC compacté (`TXTTAB=$4001` sous `HIMEM=$9600`) |
+| `$6000–$95FF` | `PH*.PIC` | `3,1–5,4 Ko` | Buffer de chargement du diaporama `INTRO` (`PH1.PIC`..`PH15.PIC` vers HGR Page 1 & 2) |
 
 ---
 

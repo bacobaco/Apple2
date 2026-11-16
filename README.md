@@ -127,6 +127,17 @@ Ces créations combinent les contraintes matérielles d'époque (1 MHz, 48 Ko / 
 
 ---
 
+### 11. 🕵️ G.A.G. — Gang Anti-Gérard (Édition St-Joseph de Reims)
+* **Dossier du projet** : [`gag/`](file:///gag/) (Documentation détaillée : [`gag/README.md`](file:///gag/README.md))
+* **Générateur & Disquette** : [`build_gag.py`](file:///gag/build_gag.py) → [`gag.dsk`](file:///gag/gag.dsk)
+* **Mode graphique** : HGR 280×160 mixte + 4 lignes texte (bascule plein écran texte 24 lignes via `[RETURN]`) et diaporama d'intro HGR double page.
+* **Moteur & Caractéristiques** :
+  - **10 salles & 5 intervenants** : refonte complète de l'aventure textuelle/graphique en français, avec sprites dynamiques 6502 (`SPRITE.BIN`) et compression LZ77+RLE (`LZ.BIN`).
+  - **Diaporama aquarelle synchronisé** : `15` vues architecturales du collège St-Joseph rendues en lavis HGR, enchaînées au rythme de *Popcorn* (`MUSIC.BIN`).
+  - **Parseur étendu (120 verbes / 120 noms) & vraie calculatrice** : opérations libres (`42*108`, `55/99`, `64+98`…), verbes autonomes et sauvegarde/chargement DOS 3.3 (`GAG.SAV`).
+
+---
+
 ## 🛠️ Boîte à Outils & Workflow Python
 
 Le projet inclut une suite d'utilitaires Python pour faciliter le cycle de développement :
