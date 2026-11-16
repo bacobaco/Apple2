@@ -14,7 +14,7 @@ Refonte complète de l'aventure originale [`extracted/GAG2022.bas`](extracted/GA
    - Déplacements : `N`, `S`, `E`, `O` (ou `ALLER ...`, `REVENIR`)
    - Actions : `EXAMINER`, `FOUILLER`, `LIRE`, `PRENDRE`, `OUVRIR`, `TAPER <CODE>`, `PARLER`, `ACHETER`, `DONNER ... A ...`, `CALCULER`, `SIFFLER`, `LANCER`, `DISTRAIRE`, `VERSER ... DANS ...`, `TUER`
    - Système : `AIDE` (ou `?`), `I` (`INVENTAIRE`), `[RETURN]` (bascule vue HGR / texte 24 lignes)
-   - Sauvegarde DOS 3.3 : `SAUVER` (`GAG.SAV`) ou `SAUVER <NOM>` (`GAG.<NOM>`), puis `CHARGER` / `CHARGER <NOM>`
+   - Sauvegarde sur la disquette DOS 3.3 courante (`gag.dsk`) : `SAUVER` / `SAUVE` (`GAG.SAV`) ou `SAUVER <NOM>` (`<NOM>.SAV`), puis `CHARGER` / `CHARGE` / `CHARGER <NOM>`
 
 ---
 
@@ -78,3 +78,4 @@ python list_cat.py gag/gag.dsk -d --check
 10. Entrer en **Salle 108 (`R=6`)**, distraire Gérard avec Lucas (`DISTRAIRE GERARD`) puis verser la fiole dans sa tasse (`VERSER FIOLE DANS TASSE`).
 
 </details>
+
