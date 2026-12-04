@@ -15,7 +15,10 @@ import re
 import struct
 import sys
 
-import cv2
+try:
+    import cv2
+except ImportError:
+    cv2 = None
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
@@ -458,6 +461,524 @@ def assemble_music_engine() -> bytes:
             code[pos] = (target - (BASE + pos + 1)) & 0xFF
 
     assert BASE + len(code) <= 0x2000, f"MUSIC.BIN deborde sur $2000 ({len(code)} o)"
+    assemble_music_engine.track0_addr = labels["track_0"]
+    return bytes(code)
+
+
+def assemble_slide_engine(photo_pics: dict[str, bytes], track0_addr: int) -> bytes:
+    """Assemble le moteur diaporama 128K sans coupure a $0E00 (SLIDE.BIN, <= 1376 o).
+
+    Points d'entree :
+      $0E00 (CALL 3584) : detect_128k  -> $F9 = 1 si Apple //e 128K (Aux RAM OK), 0 sinon
+      $0E03 (CALL 3587) : store_photo  -> copie PH(i+1) de $8000 vers sa banque RAM ($FB = i = 0..14)
+      $0E06 (CALL 3590) : run_show     -> joue Popcorn en boucle continue sans jamais couper le son,
+                                          tout en copiant et decompressant les photos dans les silences staccato.
+    """
+    BASE = 0x0E00
+    n_photos = len(photo_pics)
+    assert n_photos == 15
+
+    # Allocation Best-Fit des 15 photos dans les 4 banques RAM (Apple //e 128K) :
+    #   bank 0 : Aux RAM $0800-$BFFF (47 104 o) via AUXMOVE ($C311)
+    #   bank 1 : Main LC Bank 2 $D000-$FFFF (12 288 o) via $C083/$C082
+    #   bank 2 : Main RAM $6000-$7FFF (8 192 o)
+    #   bank 3 : Main LC Bank 1 $D000-$DFFF (4 096 o) via $C08B/$C082
+    banks = [
+        {"id": 0, "cur": 0x0800, "end": 0xC000, "name": "Aux"},
+        {"id": 1, "cur": 0xD000, "end": 0x10000, "name": "LC2"},
+        {"id": 2, "cur": 0x6000, "end": 0x7F00, "name": "Main"},
+        {"id": 3, "cur": 0xD000, "end": 0xE000, "name": "LC1"},
+    ]
+    sizes = [len(photo_pics[f"PH{i + 1}.PIC"]) for i in range(n_photos)]
+    assert max(sizes) <= 0x9500 - 0x7F00, f"Photo > buffer $7F00-$94FF ({max(sizes)} o)"
+
+    allocs = [None] * n_photos
+    for idx in sorted(range(n_photos), key=lambda k: sizes[k], reverse=True):
+        sz = sizes[idx]
+        placed = False
+        for b in banks:
+            if b["cur"] + sz <= b["end"]:
+                allocs[idx] = (b["id"], b["cur"], sz)
+                b["cur"] += sz
+                placed = True
+                break
+        if not placed:
+            raise RuntimeError(f"Plus de place RAM 128K pour PH{idx + 1}.PIC ({sz} o)")
+
+    def hgr_addr(y: int) -> int:
+        return 0x2000 + (((y & 7) << 10) | (((y >> 3) & 7) << 7) | ((y >> 6) * 40))
+
+    anim_rows = [hgr_addr(y) for y in (152, 153, 154, 155)]
+
+    code = bytearray()
+    labels = {}
+    fixups = []
+
+    def emit(*bs):
+        code.extend(bs)
+
+    def label(name):
+        labels[name] = BASE + len(code)
+
+    def abs16(name):
+        fixups.append((len(code), name, "abs16"))
+        code.extend((0, 0))
+
+    def rel8(name):
+        fixups.append((len(code), name, "rel8"))
+        code.append(0)
+
+    # Table de saut fixe ($0E00, $0E03, $0E06)
+    emit(0x4C); abs16("detect_128k")   # $0E00 (CALL 3584)
+    emit(0x4C); abs16("store_photo")   # $0E03 (CALL 3587)
+    emit(0x4C); abs16("run_show")      # $0E06 (CALL 3590)
+
+    # -------------------------------------------------------------------------
+    # $0E00 : detect_128k -> $F9 = 1 si Apple //e 128K (Aux RAM OK), 0 sinon
+    # -------------------------------------------------------------------------
+    label("detect_128k")
+    emit(0xA9, 0x00, 0x85, 0xF9)       # LDA #$00 : STA $F9
+    emit(0xAD, 0xB3, 0xFB)             # LDA $FBB3 (ID machine : $06 = //e, //c, IIgs)
+    emit(0xC9, 0x06, 0xD0); rel8("det_done")
+    emit(0x78)                         # SEI
+    emit(0x8D, 0x00, 0xC0)             # STA $C000 (80STOREOFF)
+    emit(0xA9, 0x5A, 0x8D, 0x00, 0x60) # LDA #$5A : STA $6000 (Main)
+    emit(0x8D, 0x05, 0xC0)             # STA $C005 (RAMWRT = Aux)
+    emit(0xA9, 0xA5, 0x8D, 0x00, 0x60) # LDA #$A5 : STA $6000 (Aux)
+    emit(0x8D, 0x04, 0xC0)             # STA $C004 (RAMWRT = Main)
+    emit(0xAD, 0x00, 0x60)             # LDA $6000 (Main)
+    emit(0x58)                         # CLI
+    emit(0xC9, 0x5A, 0xD0); rel8("det_done")
+    emit(0xA9, 0x01, 0x85, 0xF9)       # 128K confirme !
+    label("det_done")
+    emit(0x60)
+
+    # -------------------------------------------------------------------------
+    # $0E03 : store_photo ($FB = index 0..14) : copie $8000 -> banque RAM + barre
+    # -------------------------------------------------------------------------
+    label("store_photo")
+    emit(0x8D, 0x00, 0xC0)             # STA $C000 (80STOREOFF)
+    emit(0xA6, 0xFB)                   # LDX $FB (0..14)
+    emit(0xBD); abs16("ph_bank"); emit(0x85, 0xEC)
+    emit(0xBD); abs16("ph_llo");  emit(0x85, 0x1D)
+    emit(0xBD); abs16("ph_lhi");  emit(0x85, 0x1E)
+    emit(0xA9, 0x00, 0x85, 0x19)       # src = $7F00
+    emit(0xA9, 0x7F, 0x85, 0x1A)
+    emit(0xBD); abs16("ph_alo");  emit(0x85, 0x1B)  # dst = ph_addr[X]
+    emit(0xBD); abs16("ph_ahi");  emit(0x85, 0x1C)
+    emit(0xA9, 0x01); emit(0x8D); abs16("v_cp_dir")  # 1 = Main -> Bank
+    label("store_loop")
+    emit(0xA5, 0x1D, 0x05, 0x1E)
+    emit(0xF0); rel8("store_bar")
+    emit(0x20); abs16("copy_one_chunk")
+    emit(0x4C); abs16("store_loop")
+
+    # Dessine la barre de progression sur GAG.PIC (y=152..155, 2 cols par photo)
+    label("store_bar")
+    emit(0xA5, 0xFB, 0x0A, 0x18, 0x69, 0x06)  # col = 6 + idx*2
+    emit(0x85, 0x1F)                   # $1F = col
+    emit(0xA2, 0x00)
+    label("sbar_row")
+    emit(0xBD); abs16("anim_lo"); emit(0x85, 0x0E)
+    emit(0xBD); abs16("anim_hi"); emit(0x85, 0x0F)
+    emit(0xA4, 0x1F)
+    emit(0xA9, 0xAA, 0x91, 0x0E)       # orange/bleu col
+    emit(0xC8, 0xC0, 0x22, 0xB0, 0x04) # si col+1 < 34
+    emit(0xA9, 0x55, 0x91, 0x0E)       # violet/vert col+1
+    emit(0xE8, 0xE0, 0x04, 0xD0); rel8("sbar_row")
+    emit(0x60)
+
+    # -------------------------------------------------------------------------
+    # copy_one_chunk : copie une tranche calibree (~4.0 ms) de ($19/$1A) -> ($1B/$1C), dec ($1D/$1E)
+    #   bank 0 (Aux via AUXMOVE, ~40 cy/o) : max 96 octets (~3.95 ms)
+    #   banks 1..3 (LC2/Main/LC1, 18 cy/o) : max 220 octets (~4.05 ms)
+    # -------------------------------------------------------------------------
+    AUX_CHUNK = 86
+    RAM_CHUNK = 224
+    LZ_STEP = 77
+
+    label("copy_one_chunk")
+    emit(0xA5, 0xEC)
+    emit(0xD0); rel8("max_ram_chk")
+    emit(0xA9, AUX_CHUNK, 0xD0); rel8("got_max_chk")
+    label("max_ram_chk")
+    emit(0xA9, RAM_CHUNK)
+    label("got_max_chk")
+    emit(0x85, 0x1F)                   # $1F = max_chunk (96 ou 220)
+    emit(0xA5, 0x1E)                   # rem_hi > 0 ? -> rem >= 256 > max_chunk
+    emit(0xD0); rel8("sub_full_chk")
+    emit(0xA5, 0x1D, 0xC5, 0x1F)       # rem_lo >= max_chunk ?
+    emit(0xB0); rel8("sub_full_chk")
+    # Derniere tranche partielle : chunk = rem_lo, rem = 0
+    emit(0x85, 0x1F)
+    emit(0xA9, 0x00, 0x85, 0x1D)
+    emit(0xF0); rel8("do_chunk_bank")
+    label("sub_full_chk")
+    emit(0xA5, 0x1D, 0x38, 0xE5, 0x1F, 0x85, 0x1D)  # rem -= max_chunk
+    emit(0xB0); rel8("do_chunk_bank")
+    emit(0xC6, 0x1E)
+
+    label("do_chunk_bank")
+    emit(0xA5, 0xEC)
+    emit(0xD0); rel8("not_aux_bank")
+
+    # --- Bank 0 : Aux RAM via ROM AUXMOVE ($C311) ---
+    emit(0xA5, 0x19, 0x85, 0x3C)       # A1 = src_start
+    emit(0xA5, 0x1A, 0x85, 0x3D)
+    emit(0xA5, 0x1B, 0x85, 0x42)       # A4 = dst_start
+    emit(0xA5, 0x1C, 0x85, 0x43)
+    emit(0xA6, 0x1F)                   # X = chunk_len (1..96)
+    emit(0xCA)                         # DEX : len - 1
+    emit(0x8A, 0x18, 0x65, 0x19, 0x85, 0x3E)  # A2L = src_lo + (len-1)
+    emit(0xA5, 0x1A, 0x69, 0x00, 0x85, 0x3F)  # A2H = src_hi + carry
+    emit(0xAD); abs16("v_cp_dir")
+    emit(0xF0); rel8("aux_to_main")
+    emit(0x38)                         # SEC (Main -> Aux)
+    emit(0xB0); rel8("call_auxmove")
+    label("aux_to_main")
+    emit(0x18)                         # CLC (Aux -> Main)
+    label("call_auxmove")
+    emit(0x20, 0x11, 0xC3)             # JSR $C311 (AUXMOVE)
+    emit(0x4C); abs16("adv_ptrs")
+
+    # --- Banks 1 (LC2), 2 (Main), 3 (LC1) ---
+    label("not_aux_bank")
+    emit(0xC9, 0x01, 0xD0); rel8("chk_lc1")
+    emit(0x78, 0x2C, 0x83, 0xC0, 0x2C, 0x83, 0xC0)  # SEI : BIT $C083 x2 (LC2 R/W)
+    emit(0x4C); abs16("ram_copy_loop")
+    label("chk_lc1")
+    emit(0xC9, 0x03, 0xD0); rel8("ram_copy_loop")
+    emit(0x78, 0x2C, 0x8B, 0xC0, 0x2C, 0x8B, 0xC0)  # SEI : BIT $C08B x2 (LC1 R/W)
+
+    label("ram_copy_loop")
+    emit(0xA0, 0x00)                   # Y = 0
+    emit(0xA6, 0x1F)                   # X = count (1..220)
+    label("rcl_in")
+    emit(0xB1, 0x19)                   # LDA ($19),Y (5)
+    emit(0x91, 0x1B)                   # STA ($1B),Y (6)
+    emit(0xC8)                         # INY (2)
+    emit(0xCA)                         # DEX (2)
+    emit(0xD0); rel8("rcl_in")         # BNE (3) -> 18 cy/octet * 220 = 3960 cy (~3.9 ms)
+
+    emit(0xA5, 0xEC)
+    emit(0xC9, 0x02, 0xF0); rel8("adv_ptrs")
+    emit(0x2C, 0x82, 0xC0, 0x58)       # BIT $C082 (retour ROM) : CLI
+
+    label("adv_ptrs")
+    emit(0xA5, 0x1F, 0x18, 0x65, 0x19, 0x85, 0x19, 0x90, 0x02, 0xE6, 0x1A)
+    emit(0xA5, 0x1F, 0x18, 0x65, 0x1B, 0x85, 0x1B, 0x90, 0x02, 0xE6, 0x1C)
+    emit(0x60)
+
+    # -------------------------------------------------------------------------
+    # start_bg_load : prepare copie de photo v_next_idx -> $7F00, puis LZ -> page cachee
+    # -------------------------------------------------------------------------
+    label("start_bg_load")
+    emit(0xAE); abs16("v_next_idx")
+    emit(0xBD); abs16("ph_bank"); emit(0x85, 0xEC)
+    emit(0xBD); abs16("ph_alo");  emit(0x85, 0x19)
+    emit(0xBD); abs16("ph_ahi");  emit(0x85, 0x1A)
+    emit(0xBD); abs16("ph_llo");  emit(0x85, 0x1D)
+    emit(0xBD); abs16("ph_lhi");  emit(0x85, 0x1E)
+    emit(0xA9, 0x00, 0x85, 0x1B)       # dst = $7F00
+    emit(0xA9, 0x7F, 0x85, 0x1C)
+    emit(0xA9, 0x00); emit(0x8D); abs16("v_cp_dir")  # 0 = Bank -> Main
+    emit(0xA9, 0x01); emit(0x8D); abs16("v_bg_state")  # 1 = COPYING
+    emit(0x60)
+
+    # -------------------------------------------------------------------------
+    # bg_step : 1 tranche calibree a 4.0 ms (copy ou LZ). Retourne C=1 si travail fait, C=0 si IDLE
+    # -------------------------------------------------------------------------
+    label("bg_step")
+    emit(0xAD); abs16("v_bg_state")
+    emit(0xD0); rel8("bg_not_idle")
+    emit(0x18, 0x60)                   # IDLE -> CLC : RTS
+    label("bg_not_idle")
+    emit(0xC9, 0x01, 0xD0); rel8("bg_do_lz")
+
+    # Etat 1 : COPYING (1 tranche calibree ~4.0 ms)
+    emit(0x20); abs16("copy_one_chunk")
+    emit(0xA5, 0x1D, 0x05, 0x1E)
+    emit(0xD0); rel8("bg_ret_busy")
+    # Copie terminee -> init LZ ($7F00 -> page HGR cachee $2000 ou $4000)
+    emit(0xA9, 0x00, 0x85, 0x19, 0x85, 0x1B, 0x85, 0xEB)  # lz_src_lo=0, lz_dst_lo=0, lz_acc=0
+    emit(0xA9, 0x7F, 0x85, 0x1A)       # lz_src = $7F00
+    emit(0xAD); abs16("v_vis_pg")
+    emit(0xD0); rel8("lz_dst_p1")
+    emit(0xA9, 0x40, 0xD0); rel8("lz_set_dst")  # Page 1 visible -> decomprime en Page 2 ($4000)
+    label("lz_dst_p1")
+    emit(0xA9, 0x20)                   # Page 2 visible -> decomprime en Page 1 ($2000)
+    label("lz_set_dst")
+    emit(0x85, 0x1C)
+    emit(0xA9, 0x02); emit(0x8D); abs16("v_bg_state")  # 2 = DECOMPRESSING
+    label("bg_ret_busy")
+    emit(0x38, 0x60)                   # SEC : RTS
+
+    # Etat 2 : DECOMPRESSING (accumulateur Bresenham $EB = LZ_STEP octets/tranche, boucles inlinees)
+    label("bg_do_lz")
+    emit(0xA5, 0xEB, 0x18, 0x69, LZ_STEP, 0x85, 0xEB)  # acc += LZ_STEP
+    emit(0xA0, 0x00)                   # Y = 0
+    label("lz_ctrl")
+    emit(0x20); abs16("lz_get")
+    emit(0xC9, 0x00, 0xD0, 0x03, 0x4C); abs16("lz_eof")  # CMP #$00 : BNE +3 : JMP lz_eof
+    emit(0xC9, 0xC0, 0xB0); rel8("lz_rle")
+    emit(0xC9, 0x80, 0xB0); rel8("lz_long")
+    emit(0xC9, 0x40, 0xB0); rel8("lz_short")
+
+    # Literal inline (len = t, ~35 cy/octet)
+    emit(0x85, 0x1F)
+    emit(0x8D); abs16("v_tok_len")
+    label("lz_lit_lp")
+    emit(0xB1, 0x19)                   # LDA ($19),Y
+    emit(0xE6, 0x19, 0xD0, 0x02, 0xE6, 0x1A)
+    emit(0x91, 0x1B)                   # STA ($1B),Y
+    emit(0xE6, 0x1B, 0xD0, 0x02, 0xE6, 0x1C)
+    emit(0xC6, 0x1F, 0xD0); rel8("lz_lit_lp")
+    emit(0x4C); abs16("lz_chk_budget")
+
+    # RLE inline egalise a 35 cy/octet exact (comme lit & match -> tempo constant quel que soit le contenu!)
+    label("lz_rle")
+    emit(0x29, 0x3F, 0x18, 0x69, 0x02, 0x85, 0x1F)
+    emit(0x8D); abs16("v_tok_len")
+    emit(0x20); abs16("lz_get")
+    emit(0xAA)
+    label("lz_rle_lp")
+    emit(0x8A)                         # TXA (2)
+    emit(0x91, 0x1B)                   # STA ($1B),Y (6)
+    emit(0xE6, 0x1B, 0xD0, 0x02, 0xE6, 0x1C)  # +8
+    emit(0x24, 0x00, 0x24, 0x00, 0x24, 0x00, 0xEA)  # +11 cy -> 35 cy/octet exact !
+    emit(0xC6, 0x1F, 0xD0); rel8("lz_rle_lp")       # +8
+    emit(0x4C); abs16("lz_chk_budget")
+
+    # Short LZ (len = (t & 0x3F) + 2, 1-byte offset)
+    label("lz_short")
+    emit(0x29, 0x3F, 0x18, 0x69, 0x02, 0x85, 0x1F)
+    emit(0x8D); abs16("v_tok_len")
+    emit(0x20); abs16("lz_get")
+    emit(0xA2, 0x00, 0xF0); rel8("lz_match_go")
+
+    # Long LZ (len = (t & 0x3F) + 3, 2-byte offset)
+    label("lz_long")
+    emit(0x29, 0x3F, 0x18, 0x69, 0x03, 0x85, 0x1F)
+    emit(0x8D); abs16("v_tok_len")
+    emit(0x20); abs16("lz_get")
+    emit(0x48)
+    emit(0x20); abs16("lz_get")
+    emit(0xAA, 0x68)
+
+    label("lz_match_go")
+    emit(0x85, 0x1D)
+    emit(0x38, 0xA5, 0x1B, 0xE5, 0x1D, 0x85, 0x1D)
+    emit(0x86, 0x1E)
+    emit(0xA5, 0x1C, 0xE5, 0x1E, 0x85, 0x1E)
+    label("lz_m_lp")
+    emit(0xB1, 0x1D)                   # LDA ($1D),Y
+    emit(0xE6, 0x1D, 0xD0, 0x02, 0xE6, 0x1E)
+    emit(0x91, 0x1B)                   # STA ($1B),Y
+    emit(0xE6, 0x1B, 0xD0, 0x02, 0xE6, 0x1C)
+    emit(0xC6, 0x1F, 0xD0); rel8("lz_m_lp")
+
+    label("lz_chk_budget")
+    emit(0xA5, 0xEB, 0x38, 0xED); abs16("v_tok_len")  # acc -= cost (signe)
+    emit(0x85, 0xEB)
+    emit(0xF0); rel8("lz_yield")       # acc == 0 -> fin tranche 4 ms
+    emit(0x30); rel8("lz_yield")       # acc < 0  -> fin tranche 4 ms (deficit reporte !)
+    emit(0x4C); abs16("lz_ctrl")
+
+    label("lz_eof")
+    emit(0xA9, 0x00); emit(0x8D); abs16("v_bg_state")  # photo prete !
+    label("lz_yield")
+    emit(0x38, 0x60)                   # SEC : RTS
+
+    label("lz_get")
+    emit(0xB1, 0x19)
+    emit(0xE6, 0x19, 0xD0, 0x02, 0xE6, 0x1A)
+    emit(0x60)
+
+    # -------------------------------------------------------------------------
+    # flip_and_queue_next : bascule Page 1 <-> Page 2 instantanement et lance la photo suivante
+    # -------------------------------------------------------------------------
+    label("flip_and_queue_next")
+    label("fq_finish")
+    emit(0xAD); abs16("v_bg_state")
+    emit(0xF0); rel8("fq_ready")
+    emit(0x20); abs16("bg_step")
+    emit(0x4C); abs16("fq_finish")
+
+    label("fq_ready")
+    emit(0xAD); abs16("v_vis_pg")
+    emit(0x49, 0x01)                   # pg ^= 1
+    emit(0x8D); abs16("v_vis_pg")
+    emit(0xD0); rel8("fq_show_p2")
+    emit(0x2C, 0x54, 0xC0)             # BIT $C054 (Page 1)
+    emit(0x4C); abs16("fq_next")
+    label("fq_show_p2")
+    emit(0x2C, 0x55, 0xC0)             # BIT $C055 (Page 2)
+
+    label("fq_next")
+    emit(0xEE); abs16("v_next_idx")
+    emit(0xAD); abs16("v_next_idx")
+    emit(0xC9, n_photos, 0x90, 0x05)
+    emit(0xA9, 0x00); emit(0x8D); abs16("v_next_idx")
+    emit(0x4C); abs16("start_bg_load")
+
+    # -------------------------------------------------------------------------
+    # $0E06 : run_show -> Popcorn continu + chenillard GAG.PIC + diaporama PH1..PH15 sans coupure
+    # -------------------------------------------------------------------------
+    label("run_show")
+    emit(0x2C, 0xE8, 0xC0)             # BIT $C0E8 (Disk II motor off securite)
+    emit(0x8D, 0x00, 0xC0)             # STA $C000 (80STOREOFF)
+    emit(0x2C, 0x54, 0xC0)             # BIT $C054 (Page 1 = GAG.PIC)
+    emit(0xA9, 0x00, 0x85, 0xFC)       # $FC = 0
+    emit(0x8D); abs16("v_vis_pg")      # 0 = Page 1 visible
+    emit(0x8D); abs16("v_next_idx")    # 0 = preparer PH1 en Page 2
+    emit(0x8D); abs16("v_anim_step")
+    emit(0xA9, 0x01); emit(0x8D); abs16("v_intro")  # 1 = 1er tour sur GAG.PIC
+    emit(0x20); abs16("start_bg_load") # Prepare PH1 en Page 2 pendant les 1ers silences !
+
+    label("sh_restart")
+    emit(0xA9, track0_addr & 0xFF, 0x85, 0x0C)
+    emit(0xA9, (track0_addr >> 8) & 0xFF, 0x85, 0x0D)
+
+    label("sh_read_evt")
+    emit(0xA0, 0x00, 0xB1, 0x0C)
+    emit(0xC9, 0xFD, 0xD0); rel8("sh_chk_ff")
+    # $FD = SYNC (~3.05s) : si intro terminee, flip instantane et continue la musique !
+    emit(0xE6, 0x0C, 0xD0, 0x02, 0xE6, 0x0D)
+    emit(0xAD); abs16("v_intro")
+    emit(0xD0); rel8("sh_read_evt")    # Pendant 1er tour GAG.PIC, on ignore SYNC
+    emit(0x20); abs16("flip_and_queue_next")
+    emit(0x4C); abs16("sh_read_evt")
+
+    label("sh_chk_ff")
+    emit(0xC9, 0xFF, 0xD0); rel8("sh_parse")
+    # $FF = fin boucle Popcorn : passe en mode diaporama (v_intro=0), flip instantane, reboucle !
+    emit(0xA9, 0x00); emit(0x8D); abs16("v_intro")
+    emit(0x20); abs16("flip_and_queue_next")
+    emit(0x4C); abs16("sh_restart")
+
+    label("sh_parse")
+    emit(0x85, 0x06)
+    emit(0xC8, 0xB1, 0x0C, 0x85, 0x07)
+    emit(0xC8, 0xB1, 0x0C, 0x85, 0x0A)
+    emit(0xC8, 0xB1, 0x0C, 0x85, 0x08)
+    emit(0xC8, 0xB1, 0x0C, 0x85, 0x09)
+    emit(0x18, 0xA5, 0x0C, 0x69, 0x05, 0x85, 0x0C, 0x90, 0x02, 0xE6, 0x0D)
+
+    # Test touche clavier
+    emit(0xAD, 0x00, 0xC0)
+    emit(0x30); rel8("sh_key_exit")
+
+    emit(0xA5, 0x06)
+    emit(0xF0); rel8("sh_silence")
+
+    # Boucle onde pulse 25%/75% identique a MUSIC.BIN
+    label("sh_pulse")
+    emit(0x2C, 0x30, 0xC0)
+    emit(0xA6, 0x06)
+    label("sh_ds")
+    emit(0x24, 0x00, 0xCA, 0xD0); rel8("sh_ds")
+    emit(0x2C, 0x30, 0xC0)
+    emit(0xA4, 0x0A)
+    label("sh_dlo")
+    emit(0xA6, 0x07)
+    label("sh_dl")
+    emit(0x24, 0x00, 0xCA, 0xD0); rel8("sh_dl")
+    emit(0x88, 0xD0); rel8("sh_dlo")
+    emit(0xC6, 0x08, 0xD0); rel8("sh_pulse")
+    emit(0xC6, 0x09, 0xD0); rel8("sh_pulse")
+    emit(0x4C); abs16("sh_read_evt")
+
+    # Silence staccato : anime le chenillard sur GAG.PIC (si v_intro=1) + 1 tranche bg_step / 4 ms !
+    label("sh_silence")
+    emit(0xAD); abs16("v_intro")
+    emit(0xF0); rel8("sh_sil_wait")
+    emit(0x20); abs16("sh_anim_intro")
+    label("sh_sil_wait")
+    emit(0x20); abs16("bg_step")       # C=1 si tranche 4 ms effectuee, C=0 si IDLE
+    emit(0xB0); rel8("sh_sil_chk_key")
+    emit(0xA2, 0x00)                   # IDLE : boucle calibree 4096 cycles (~4 ms)
+    label("sh_sil_in")
+    emit(0x24, 0x00, 0x24, 0x00, 0xEA, 0xEA, 0xCA, 0xD0); rel8("sh_sil_in")
+    label("sh_sil_chk_key")
+    emit(0xAD, 0x00, 0xC0)
+    emit(0x30); rel8("sh_key_exit")
+    emit(0xC6, 0x07, 0xD0); rel8("sh_sil_wait")
+    emit(0x4C); abs16("sh_read_evt")
+
+    label("sh_key_exit")
+    emit(0x2C, 0x82, 0xC0)             # Securite : retour ROM LC
+    emit(0x8D, 0x02, 0xC0)             # Securite : RAMRD = Main
+    emit(0x8D, 0x04, 0xC0)             # Securite : RAMWRT = Main
+    emit(0x2C, 0x54, 0xC0)             # Retour Page 1
+    emit(0xA9, 0x01, 0x85, 0xFC)       # $FC = 1 (touche pressee)
+    emit(0x60)
+
+    # Chenillard HGR sur GAG.PIC (y=152..155)
+    label("sh_anim_intro")
+    emit(0xEE); abs16("v_anim_step")
+    emit(0xA2, 0x00)
+    label("sa_row")
+    emit(0xBD); abs16("anim_lo"); emit(0x85, 0x0E)
+    emit(0xBD); abs16("anim_hi"); emit(0x85, 0x0F)
+    emit(0xA0, 0x06)
+    label("sa_col")
+    emit(0x98, 0x18, 0x6D); abs16("v_anim_step")
+    emit(0x29, 0x03, 0xD0, 0x05)
+    emit(0xA9, 0x55, 0x4C); abs16("sa_put")
+    emit(0xC9, 0x02, 0xD0, 0x05)
+    emit(0xA9, 0xAA, 0x4C); abs16("sa_put")
+    emit(0xA9, 0x00)
+    label("sa_put")
+    emit(0x91, 0x0E)
+    emit(0xC8, 0xC0, 0x22, 0xD0); rel8("sa_col")
+    emit(0xE8, 0xE0, 0x04, 0xD0); rel8("sa_row")
+    emit(0x60)
+
+    # Variables & tables de descripteurs
+    label("v_cp_dir");    emit(0x00)
+    label("v_bg_state");  emit(0x00)
+    label("v_vis_pg");    emit(0x00)
+    label("v_next_idx");  emit(0x00)
+    label("v_intro");     emit(0x00)
+    label("v_tok_len");   emit(0x00)
+    label("v_anim_step"); emit(0x00)
+
+    label("anim_lo")
+    for a in anim_rows:
+        emit(a & 0xFF)
+    label("anim_hi")
+    for a in anim_rows:
+        emit(a >> 8)
+
+    label("ph_bank")
+    for b_id, _, _ in allocs:
+        emit(b_id)
+    label("ph_alo")
+    for _, addr, _ in allocs:
+        emit(addr & 0xFF)
+    label("ph_ahi")
+    for _, addr, _ in allocs:
+        emit((addr >> 8) & 0xFF)
+    label("ph_llo")
+    for _, _, sz in allocs:
+        emit(sz & 0xFF)
+    label("ph_lhi")
+    for _, _, sz in allocs:
+        emit((sz >> 8) & 0xFF)
+
+    for pos, name, kind in fixups:
+        target = labels[name]
+        if kind == "abs16":
+            code[pos] = target & 0xFF
+            code[pos + 1] = target >> 8
+        else:
+            delta = target - (BASE + pos + 1)
+            assert -128 <= delta <= 127, f"Branch rel8 hors portee vers {name} ({delta})"
+            code[pos] = delta & 0xFF
+
+    assert BASE + len(code) <= 0x1360, f"SLIDE.BIN deborde sur $1360 ({len(code)} o)"
+    bank_summary = ", ".join(f"{b['name']}={b['cur'] - (0x0800 if b['id']==0 else (0x6000 if b['id']==2 else 0xD000))}o" for b in banks)
+    print(f"SLIDE.BIN OK: {len(code)}o ($0E00-${BASE+len(code):04X}), 128K map: {bank_summary}")
     return bytes(code)
 
 
@@ -1526,8 +2047,36 @@ def _encode_watercolor_hgr(idx_280: np.ndarray, ink: np.ndarray, caption: str) -
     return bytes(hgr)
 
 
-def generate_photo_pics() -> dict[str, bytes]:
-    """Convertit les photos de gag/photos/ en dessin d'architecture + lavis aquarelle HGR (PH1..PH15.PIC)."""
+def generate_photo_pics(existing_disk: bytes | None = None) -> dict[str, bytes]:
+    """Convertit les photos de gag/photos/ en dessin d'architecture + lavis aquarelle HGR (PH1..PH15.PIC).
+    Si OpenCV (cv2) n'est pas installe, reutilise directement les PH1..PH15.PIC deja presents dans gag.dsk.
+    """
+    if cv2 is None:
+        if not existing_disk:
+            raise RuntimeError("OpenCV (cv2) requis pour generer PH1..PH15.PIC depuis zero.")
+        disk_ba = bytearray(existing_disk)
+        pics = {}
+        for idx in range(1, len(SLIDESHOW_PHOTOS) + 1):
+            fn = f"PH{idx}.PIC"
+            res = bas2dsk.find_catalog_entry(disk_ba, fn)
+            if res is None:
+                raise RuntimeError(f"{fn} absent de gag.dsk et OpenCV (cv2) non installe.")
+            ct, cs, entry_idx = res
+            cat = bas2dsk.read_sector(disk_ba, ct, cs)
+            off = 0x0B + entry_idx * 35
+            tt, ts = cat[off], cat[off + 1]
+            raw = bytearray()
+            while tt != 0:
+                tsl = bas2dsk.read_sector(disk_ba, tt, ts)
+                for j in range(12, 256, 2):
+                    if tsl[j] != 0:
+                        raw.extend(bas2dsk.read_sector(disk_ba, tsl[j], tsl[j + 1]))
+                tt, ts = tsl[1], tsl[2]
+            _, length = struct.unpack("<HH", raw[:4])
+            pics[fn] = bytes(raw[4:4 + length])
+        print(f"OpenCV absent : {len(pics)} photos PH1..PH{len(pics)}.PIC reutilisees depuis gag.dsk")
+        return pics
+
     photos_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "photos")
     pics = {}
     for idx, (fn, caption) in enumerate(SLIDESHOW_PHOTOS, 1):
@@ -1570,23 +2119,30 @@ HELLO_BAS = """10 PRINT CHR$(4);"RUN INTRO"
 
 INTRO_BAS = """10 PRINT CHR$(4);"BLOAD LZ.BIN,A$0300"
 12 PRINT CHR$(4);"BLOAD MUSIC.BIN,A$1980"
+14 PRINT CHR$(4);"BLOAD SLIDE.BIN,A$0E00"
 15 N = 15
 20 HGR : POKE 49234,0 : POKE 49232,0 : POKE 49236,0 : POKE 49239,0
 30 PRINT CHR$(4);"BLOAD GAG.PIC,A$1360" : CALL 768
-35 PRINT CHR$(4);"BLOAD PH1.PIC,A$6000" : POKE 6,0 : POKE 7,96 : POKE 8,0 : POKE 9,64 : CALL 784
-40 POKE 250,0 : POKE 251,1 : CALL 6528
-45 IF PEEK(252) = 1 OR PEEK(49152) > 127 THEN GOTO 200
-50 PG = 1 : I = 1
-55 POKE 49236 + PG, 0
-60 POKE 250,6 : CALL 6528
-65 IF PEEK(252) = 1 OR PEEK(49152) > 127 THEN GOTO 200
-70 I = I + 1 : IF I > N THEN I = 1
-75 PG = 1 - PG
-80 PRINT CHR$(4);"BLOAD PH";I;".PIC,A$6000"
-85 IF PEEK(49152) > 127 THEN GOTO 200
-90 POKE 6,0 : POKE 7,96 : POKE 8,0 : POKE 9,32 + PG * 32 : CALL 784
-95 IF PEEK(49152) > 127 THEN GOTO 200
-99 GOTO 55
+32 CALL 3584 : IF PEEK(249) = 0 THEN GOTO 100
+34 FOR I = 1 TO N : IF PEEK(49152) > 127 THEN GOTO 200
+36 PRINT CHR$(4);"BLOAD PH";I;".PIC,A$7F00"
+38 POKE 251, I - 1 : CALL 3587 : NEXT I
+40 IF PEEK(49152) > 127 THEN GOTO 200
+42 CALL 3590 : GOTO 200
+100 PRINT CHR$(4);"BLOAD PH1.PIC,A$6000" : POKE 6,0 : POKE 7,96 : POKE 8,0 : POKE 9,64 : CALL 784
+110 POKE 250,0 : POKE 251,1 : CALL 6528
+115 IF PEEK(252) = 1 OR PEEK(49152) > 127 THEN GOTO 200
+120 PG = 1 : I = 1
+125 POKE 49236 + PG, 0
+130 POKE 250,6 : CALL 6528
+135 IF PEEK(252) = 1 OR PEEK(49152) > 127 THEN GOTO 200
+140 I = I + 1 : IF I > N THEN I = 1
+145 PG = 1 - PG
+150 PRINT CHR$(4);"BLOAD PH";I;".PIC,A$6000"
+155 IF PEEK(49152) > 127 THEN GOTO 200
+160 POKE 6,0 : POKE 7,96 : POKE 8,0 : POKE 9,32 + PG * 32 : CALL 784
+165 IF PEEK(49152) > 127 THEN GOTO 200
+170 GOTO 125
 200 TEXT : HOME : VTAB 12 : HTAB 8 : PRINT "CHARGEMENT DU JEU G.A.G...." : POKE 49168,0 : POKE 49236,0 : POKE 253,1 : PRINT CHR$(4);"RUN GAG"
 """
 
@@ -2366,16 +2922,18 @@ def build_disk():
 
     add_dos_file("LZ.BIN", "B", assemble_lz_decoder(), load_addr=0x0300, locked=True)
     scenes, sprite_specs = generate_scenes()
-    photo_pics = generate_photo_pics()
+    photo_pics = generate_photo_pics(orig_disk)
     sprite_bin = assemble_sprite_blitter(sprite_specs)
     music_bin = assemble_music_engine()
+    slide_bin = assemble_slide_engine(photo_pics, assemble_music_engine.track0_addr)
     max_pic = max(len(s) for s in scenes.values())
     assert len(sprite_bin) <= 0x1360 - 0x0800, f"SPRITE.BIN deborde ($1360): {len(sprite_bin)} o"
     assert max_pic <= 0x1980 - 0x1360, f".PIC deborde ($1980): {max_pic} o"
     assert len(music_bin) <= 0x2000 - 0x1980, f"MUSIC.BIN deborde ($2000): {len(music_bin)} o"
-    print(f"RAM map OK: GAG={len(gag_bas)}o ($4001-${0x4001+len(gag_bas):04X}), SPRITE={len(sprite_bin)}o ($0800-${0x0800+len(sprite_bin):04X}), maxPIC={max_pic}o ($1360-${0x1360+max_pic:04X}), MUSIC={len(music_bin)}o ($1980-${0x1980+len(music_bin):04X})")
+    print(f"RAM map OK: GAG={len(gag_bas)}o ($4001-${0x4001+len(gag_bas):04X}), SPRITE={len(sprite_bin)}o ($0800-${0x0800+len(sprite_bin):04X}), maxPIC={max_pic}o ($1360-${0x1360+max_pic:04X}), MUSIC={len(music_bin)}o ($1980-${0x1980+len(music_bin):04X}), SLIDE={len(slide_bin)}o ($0E00-${0x0E00+len(slide_bin):04X})")
     add_dos_file("SPRITE.BIN", "B", sprite_bin, load_addr=0x0800, locked=True)
     add_dos_file("MUSIC.BIN", "B", music_bin, load_addr=0x1980, locked=True)
+    add_dos_file("SLIDE.BIN", "B", slide_bin, load_addr=0x0E00, locked=True)
     for sname, sbytes in scenes.items():
         add_dos_file(sname, "B", sbytes, load_addr=0x1360)
     for pname, pbytes in photo_pics.items():

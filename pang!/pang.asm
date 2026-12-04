@@ -111,8 +111,12 @@ ITEM_FRUIT      = 6
 ITEM_1UP        = 7
 
 ; ===================================================================
-; LOW RAM BUFFERS ($0800 - $1FFF) - NOT IN BINARY!
+; LOW RAM BUFFERS ($0200 - $1FFF) - NOT IN BINARY!
+; Avoids Text Page 1 screen holes ($x78..$x7F, $xF8..$xFF) & $03D0+ DOS
 ; ===================================================================
+hgr_lo          = $0200 ; 192 bytes ($0200..$02BF) generated at startup
+hgr_hi          = $0300 ; 192 bytes ($0300..$03BF) generated at startup
+
 tilemap         = $0800 ; 19 rows x 20 cols = 380 bytes ($0800..$097B)
 bg_cache        = $0980 ; 144 lines (Y=8..151) x 36 bytes = 5184 bytes ($0980..$1DBF)
 div7_table      = $1E00 ; 256 bytes: X_rel -> X_rel / 7
@@ -167,43 +171,72 @@ player_climb_phase: .byte 0
 player_weapon:      .byte 0     ; 0=Single,1=Double,2=Power,3=Vulcan
 player_shield:      .byte 0
 
-; Weapons (2 slots) - placed in unused Page 3 scratch RAM ($03B4..$03BF)
-wire_state          = $03B4 ; 2 bytes
-wire_x              = $03B6 ; 2 bytes
-wire_y              = $03B8 ; 2 bytes
-wire_base_y         = $03BA ; 2 bytes
-wire_timer          = $03BC ; 2 bytes
-wire_is_vulcan      = $03BE ; 2 bytes
+; Weapons (2 slots) - placed in Text Page 1 safe block ($0580..$05F7)
+wire_state          = $0580 ; 2 bytes
+wire_x              = $0582 ; 2 bytes
+wire_y              = $0584 ; 2 bytes
+wire_base_y         = $0586 ; 2 bytes
+wire_timer          = $0588 ; 2 bytes
+wire_is_vulcan      = $058A ; 2 bytes
 
-; Items (2 slots) & Pop splashes (2 slots) - placed in Page 3 ($03C0..$03CF)
-item_active         = $03C0 ; 2 bytes
-item_type           = $03C2 ; 2 bytes
-item_col_byte       = $03C4 ; 2 bytes (HGR screen byte 2..36)
-item_y              = $03C6 ; 2 bytes
-item_timer          = $03C8 ; 2 bytes
-splash_timer        = $03CA ; 2 bytes
-splash_col_byte     = $03CC ; 2 bytes
-splash_y            = $03CE ; 2 bytes ($03CE..$03CF)
+; Items (2 slots) & Pop splashes (2 slots) ($058C..$059B)
+item_active         = $058C ; 2 bytes
+item_type           = $058E ; 2 bytes
+item_col_byte       = $0590 ; 2 bytes (HGR screen byte 2..36)
+item_y              = $0592 ; 2 bytes
+item_timer          = $0594 ; 2 bytes
+splash_timer        = $0596 ; 2 bytes
+splash_col_byte     = $0598 ; 2 bytes
+splash_y            = $059A ; 2 bytes
 
-; Bubbles (16 slots) - placed in unused gap ($1DC0..$1DFF) & $0200..$024F
+; Responsive Keyboard (AKD) & Non-Blocking Audio Engine State ($059C..$05B5)
+is_apple2e          = $059C ; 1 if Apple //e / //c / IIgs ($FBB3=$06)
+kbd_dir             = $059D ; Persistent keyboard horizontal dir (0,1=L,2=R)
+kbd_vdir            = $059E ; Persistent keyboard vertical dir (0,1=U,2=D)
+kbd_hold            = $059F ; Consecutive frames holding horizontal dir
+kbd_coast           = $05A0 ; Legacy Apple II+ fallback coast counter
+sfx_id              = $05A1 ; Active SFX ID (0=none)
+sfx_step            = $05A2 ; Current step within SFX
+sfx_len             = $05A3 ; Remaining frames of SFX
+sfx_prio            = $05A4 ; Priority of active SFX
+sfx_pitch           = $05A5 ; Current delay period D
+sfx_slide           = $05A6 ; Signed per-toggle pitch delta (0,+1,-1,+2,-2)
+sfx_flags           = $05A7 ; bit0=noise, bit7=table melody
+sfx_muted           = $05A8 ; 0=ON, 1=MUTED
+sfx_bud_lo          = $05A9 ; Cycle-exact FrameSync budget low
+sfx_bud_hi          = $05AA ; Cycle-exact FrameSync budget high
+sh_mask_on          = $05AB ; 1=crisp black-outline masked blit (Player)
+sh_m0               = $05AC ; Expanded horizontal outline mask byte 0
+sh_m1               = $05AD ; Expanded horizontal outline mask byte 1
+sh_m2               = $05AE ; Expanded horizontal outline mask byte 2
+lm_cx               = $05AF ; LM_DISC center X
+lm_rad              = $05B0 ; LM_DISC radius
+lm_dy               = $05B1 ; LM_DISC current dy
+lm_r2               = $05B2 ; LM_DISC r^2
+sfx_tbl_lo          = $05B3 ; Active SFX pitch table ptr low
+sfx_tbl_hi          = $05B4 ; Active SFX pitch table ptr high
+sfx_base_pitch      = $05B5 ; Base pitch for size-tuned pop
+
+; Bubbles (16 slots) - placed in unused gap ($1DC0..$1DFF) & $0400..$044F (< $0478)
 ball_active         = $1DC0 ; 16 bytes
 ball_size           = $1DD0 ; 16 bytes (0=XL, 1=L, 2=M, 3=S)
 ball_color          = $1DE0 ; 16 bytes (0=Orange, 1=Blue, 2=Green)
 ball_x              = $1DF0 ; 16 bytes
-ball_vx             = $0200 ; 16 bytes (+2 or -2 signed)
-ball_y_int          = $0210 ; 16 bytes
-ball_y_frac         = $0220 ; 16 bytes
-ball_vy_int         = $0230 ; 16 bytes
-ball_vy_frac        = $0240 ; 16 bytes
+ball_vx             = $0400 ; 16 bytes (+2 or -2 signed)
+ball_y_int          = $0410 ; 16 bytes
+ball_y_frac         = $0420 ; 16 bytes
+ball_vy_int         = $0430 ; 16 bytes
+ball_vy_frac        = $0440 ; 16 bytes
 
 ; ===================================================================
 ; PER-BUFFER DRAWN TRACKERS (SYMMETRICAL PAGE 1 + PAGE 2)
-; Layout MUST match between p1_track and p2_track!
+; Placed in Text Page 1 safe blocks ($0480..$04D6 and $0500..$0556)
+; TRACK_STRIDE = $80 (128) keeps p2_track = p1_track + $80 within 8-bit X!
 ; ===================================================================
-; Placed in Apple II Page 3 scratch RAM ($0300..$03B3, safely below $03D0 DOS vectors)
-TRACK_STRIDE = 90
-p1_track     = $0300
-p2_track     = $035A
+TRACK_STRIDE = $80
+TRACK_SIZE   = 87
+p1_track     = $0480
+p2_track     = $0500
 
 ; Offsets into p1_track / p2_track for indexed page access
 OFF_P_DRAWN  = 0
@@ -226,11 +259,11 @@ OFF_B_Y      = 71
 
 p1_b_drawn   = p1_track + OFF_B_DRAWN
 
-; Sprite-shift scratch bytes ($0250..$0253)
-sh_b0               = $0250
-sh_b1               = $0251
-sh_b2               = $0252
-sh_pal              = $0253
+; Sprite-shift scratch bytes ($0450..$0453)
+sh_b0               = $0450
+sh_b1               = $0451
+sh_b2               = $0452
+sh_pal              = $0453
 player_pose_lo:
     .byte <spr_player_r0, <spr_player_r1, <spr_player_l0, <spr_player_l1
     .byte <spr_player_shoot, <spr_player_hit, <spr_player_climb1, <spr_player_climb2
@@ -246,12 +279,13 @@ ball_heights:       .byte 24, 18, 12, 7
 ball_clear_bytes:   .byte 5, 4, 3, 2
 ball_spr_lo:        .byte <spr_ball0, <spr_ball1, <spr_ball2, <spr_ball3
 ball_spr_hi:        .byte >spr_ball0, >spr_ball1, >spr_ball2, >spr_ball3
-ball_shf_lo_ptr_l:  .byte <shift_ball0_offset_lo, <shift_ball1_offset_lo, <shift_ball2_offset_lo, <shift_ball3_offset_lo
-ball_shf_lo_ptr_h:  .byte >shift_ball0_offset_lo, >shift_ball1_offset_lo, >shift_ball2_offset_lo, >shift_ball3_offset_lo
-ball_shf_hi_ptr_l:  .byte <shift_ball0_offset_hi, <shift_ball1_offset_hi, <shift_ball2_offset_hi, <shift_ball3_offset_hi
-ball_shf_hi_ptr_h:  .byte >shift_ball0_offset_hi, >shift_ball1_offset_hi, >shift_ball2_offset_hi, >shift_ball3_offset_hi
-ball_mult_lo:       .byte <mult5_table, <mult4_table, <mult3_table, <mult2_table
-ball_mult_hi:       .byte >mult5_table, >mult4_table, >mult3_table, >mult2_table
+; Tables for pre-shifted size 3 (S)
+ball_shf_lo_ptr_l:  .byte 0, 0, 0, <shift_ball3_offset_lo
+ball_shf_lo_ptr_h:  .byte 0, 0, 0, >shift_ball3_offset_lo
+ball_shf_hi_ptr_l:  .byte 0, 0, 0, <shift_ball3_offset_hi
+ball_shf_hi_ptr_h:  .byte 0, 0, 0, >shift_ball3_offset_hi
+ball_mult_lo:       .byte 0, 0, 0, <mult2_table
+ball_mult_hi:       .byte 0, 0, 0, >mult2_table
 
 ; Floor bounce vy (signed 8.8) calibrated for Y=152 floor
 ball_bounce_vy_hi:  .byte $FA, $FA, $FB, $FC   ; -6.0, -5.5, -5.0, -4.0
@@ -261,30 +295,32 @@ ball_split_pts:     .byte $01, $02, $04, $08   ; BCD mid byte (100, 200, 400, 80
 wpn_name_lo:        .byte <str_ws, <str_wd, <str_wp, <str_wv
 wpn_name_hi:        .byte >str_ws, >str_wd, >str_wp, >str_wv
 
-; Landmark & stage scratch vars ($0254..$0263)
-lm_y                = $0254
-lm_y2               = $0255
-lm_x1               = $0256
-lm_x2               = $0257
-lm_pe               = $0258
-lm_po               = $0259
-lm_cnt              = $025A
-rect_c1             = $025B
-rect_c2             = $025C
-rect_r1             = $025D
-rect_r2             = $025E
-rect_type           = $025F
-cur_track_base      = $0260
-cur_blit_w          = $0261
-cur_blit_h          = $0262
-cur_old_y           = $0263
+; Landmark & stage scratch vars ($0454..$0463, safely below $0478)
+lm_y                = $0454
+lm_y2               = $0455
+lm_x1               = $0456
+lm_x2               = $0457
+lm_pe               = $0458
+lm_po               = $0459
+lm_cnt              = $045A
+rect_c1             = $045B
+rect_c2             = $045C
+rect_r1             = $045D
+rect_r2             = $045E
+rect_type           = $045F
+cur_track_base      = $0460
+cur_blit_w          = $0461
+cur_blit_h          = $0462
+cur_old_y           = $0463
+sh_row              = $0464 ; 5 bytes ($0464..$0468) runtime ball shift buffer
+cur_src_w           = $0469 ; 4 for XL, 3 for L
 cur_color_mask:     .byte $FF
 cur_speed_x:        .byte 2
 
 ; Strings
 str_title1:         .text "BUSTER BROS. - WORLD TOUR", 0
-str_ctrl1:          .text "A/D OR ARROWS:MOVE  W/S:CLIMB", 0
-str_ctrl2:          .text "SPACE/BTN:FIRE      ESC:QUIT", 0
+str_ctrl1:          .text "ARROWS/QD/AD:MOVE  Z/W/S:CLIMB", 0
+str_ctrl2:          .text "SPACE:FIRE  M:SFX  ESC:QUIT", 0
 str_press:          .text "PRESS SPACE OR FIRE TO START", 0
 str_stage_hdr:      .text "STAGE", 0
 str_clear_msg:      .text "STAGE CLEAR!", 0
@@ -298,6 +334,8 @@ str_lives_lbl:      .text "X", 0
 str_shld_on:        .text "SHLD", 0
 str_shld_off:       .text "    ", 0
 str_frz_on:         .text "STOP", 0
+str_sfx_on:         .text "SFX ", 0
+str_sfx_off:        .text "MUTE", 0
 str_ws:             .text "WIRE  ", 0
 str_wd:             .text "DOUBLE", 0
 str_wp:             .text "POWER ", 0
@@ -311,6 +349,7 @@ Start:
     cld
     lda #$5A
     sta RAND_SEED
+    jsr InitHgrTables
     jsr InitDivMod7Tables
     jsr InitInput
     jsr InitGraphics
@@ -390,6 +429,58 @@ QuitGame:
 ; ===================================================================
 ; INITIALIZATION ROUTINES
 ; ===================================================================
+InitHgrTables:
+    ; Generates hgr_lo ($0200) and hgr_hi ($0300) for Y=0..191 at runtime
+    ; addr = $2000 + (y&7)*$400 + (y/64)*$28 + ((y%64)/8)*$80
+    ldx #0
+_iht_loop:
+    ; Compute hi = $20 + ((x & 7) << 2) + ((x & $38) >> 4)
+    txa
+    and #$07
+    asl
+    asl
+    clc
+    adc #$20
+    sta TEMP_VAL
+    txa
+    and #$38
+    lsr
+    lsr
+    lsr
+    lsr
+    clc
+    adc TEMP_VAL
+    sta hgr_hi, x
+
+    ; Compute lo = ((x & $08) << 4) + (x >> 6) * $28
+    lda #0
+    sta TEMP_VAL
+    txa
+    and #$08
+    beq +
+    lda #$80
+    sta TEMP_VAL
++   txa
+    and #$C0
+    beq _iht_stlo
+    cmp #$40
+    bne +
+    lda #$28
+    jmp _iht_addlo
++   lda #$50
+_iht_addlo:
+    clc
+    adc TEMP_VAL
+    sta TEMP_VAL
+_iht_stlo:
+    lda TEMP_VAL
+    sta hgr_lo, x
+
+    inx
+    cpx #192
+    bcc _iht_loop
+    rts
+
 InitDivMod7Tables:
     ldx #0
     ldy #0
@@ -411,6 +502,24 @@ InitDivMod7Tables:
 InitInput:
     lda #0
     sta joy_connected
+    sta kbd_dir
+    sta kbd_vdir
+    sta kbd_hold
+    sta kbd_coast
+    sta sfx_id
+    sta sfx_len
+    sta sfx_prio
+    sta sfx_muted
+    sta sh_mask_on
+    ; Detect Apple //e / //c / IIgs ($FBB3 == $06) for hardware $C010 AKD support
+    lda $FBB3
+    cmp #$06
+    bne +
+    lda #1
+    sta is_apple2e
+    rts
++   lda #0
+    sta is_apple2e
     rts
 
 InitGraphics:
@@ -470,18 +579,120 @@ _show_p1:
     rts
 
 FrameSync:
+    ; Cycle-budgeted (~5,600 cycles = ~5.5 ms) FrameSync + Non-Blocking SFX Engine!
+    ; Preserves X register. Exact same frame duration whether SFX plays or is silent!
     txa
     pha
+    lda sfx_len
+    bne +
+    jmp _fs_silent
++   lda sfx_muted
+    beq +
+    jmp _fs_silent_adv
++
+
+    ; If table-driven (bit 7 of sfx_flags), load pitch for current sfx_step
+    lda sfx_flags
+    bpl _fs_use_pitch
+    lda sfx_tbl_lo
+    sta PTR2_LO
+    lda sfx_tbl_hi
+    sta PTR2_HI
+    ldy sfx_step
+    lda (PTR2_LO), y
+    sta sfx_pitch
+
+_fs_use_pitch:
+    ; Budget = 4 * 256 = 1024 delay-units (~5,500 cycles incl. overhead)
+    lda #4
+    sta sfx_bud_hi
+    lda #64
+    sta sfx_bud_lo
+    lda sfx_pitch
+    sta TEMP_VAL        ; active D
+
+_fs_sfx_loop:
+    bit SPEAKER         ; Toggle Apple II speaker!
+    ; Apply optional LFSR noise jitter (bit 0 of sfx_flags)
+    lda sfx_flags
+    and #1
+    beq _fs_no_noise
+    jsr NextRand
+    and #$1F
+    clc
+    adc TEMP_VAL
+    bcc +
+    lda #240
++   tay
+    jmp _fs_wait_d
+_fs_no_noise:
+    ldy TEMP_VAL
+_fs_wait_d:
+    beq _fs_after_d
+-   dey
+    bne -
+_fs_after_d:
+    ; Subtract (TEMP_VAL + 9) from 16-bit cycle budget so total frame time is CONSTANT!
+    lda TEMP_VAL
+    clc
+    adc #9
+    sta TEMP_VAL2
+    lda sfx_bud_lo
+    sec
+    sbc TEMP_VAL2
+    sta sfx_bud_lo
+    bcs _fs_slide_chk
+    dec sfx_bud_hi
+    beq _fs_sfx_step_done
+
+_fs_slide_chk:
+    ; Apply optional per-toggle pitch slide (clamped 18..240)
+    lda sfx_slide
+    beq _fs_sfx_loop
+    clc
+    adc TEMP_VAL
+    cmp #18
+    bcc _fs_sfx_loop
+    cmp #241
+    bcs _fs_sfx_loop
+    sta TEMP_VAL
+    jmp _fs_sfx_loop
+
+_fs_sfx_step_done:
+    lda TEMP_VAL
+    sta sfx_pitch
+_fs_adv_state:
+    inc sfx_step
+    dec sfx_len
+    bne _fs_ret
+    lda #0
+    sta sfx_id
+    sta sfx_prio
+_fs_ret:
+    pla
+    tax
+    rts
+
+_fs_silent_adv:
+    ; Muted: still advance SFX timer cleanly while burning identical cycles
+    jsr _fs_burn_silent
+    jmp _fs_adv_state
+
+_fs_silent:
+    jsr _fs_burn_silent
+    pla
+    tax
+    rts
+
+_fs_burn_silent:
     ldx #12
 _fs_outer:
-    ldy #95
+    ldy #92
 _fs_inner:
     dey
     bne _fs_inner
     dex
     bne _fs_outer
-    pla
-    tax
     rts
 
 NextRand:
@@ -526,15 +737,15 @@ ShowTitleScreen:
     lda #'!'
     jsr DrawBigChar2x
 
-    ; Decorative colored bubbles on title screen
+    ; Decorative colored bubbles on title screen (Orange XL, Blue L, Green M)
     lda #1
     sta ball_active+0
     lda #0              ; XL Orange
     sta ball_size+0
     sta ball_color+0
-    lda #34
+    lda #26
     sta ball_x+0
-    lda #28
+    lda #24
     sta ball_y_int+0
     ldx #0
     jsr DrawSingleBall
@@ -545,21 +756,48 @@ ShowTitleScreen:
     sta ball_size+1
     lda #1
     sta ball_color+1
-    lda #196
+    lda #204
     sta ball_x+1
-    lda #36
+    lda #28
     sta ball_y_int+1
     ldx #1
+    jsr DrawSingleBall
+
+    lda #1
+    sta ball_active+2
+    lda #2              ; M Green
+    sta ball_size+2
+    lda #2
+    sta ball_color+2
+    lda #172
+    sta ball_x+2
+    lda #18
+    sta ball_y_int+2
+    ldx #2
     jsr DrawSingleBall
 
     lda #0
     sta ball_active+0
     sta ball_active+1
+    sta ball_active+2
+
+    ; Draw heroic Buster aiming upward at bottom of Title Screen
+    lda #118
+    sta player_x
+    lda #130
+    sta player_y
+    lda #3              ; Shoot pose!
+    sta player_anim
+    lda #0
+    sta player_shield
+    jsr DrawPlayer
+    lda #0
+    sta player_anim
 
     ; Title strings
     lda #7
     sta TMP_COL
-    lda #70
+    lda #64
     sta TMP_Y
     lda #<str_title1
     sta STR_PTR_LO
@@ -567,9 +805,9 @@ ShowTitleScreen:
     sta STR_PTR_HI
     jsr DrawString
 
-    lda #5
+    lda #4
     sta TMP_COL
-    lda #98
+    lda #84
     sta TMP_Y
     lda #<str_ctrl1
     sta STR_PTR_LO
@@ -577,9 +815,9 @@ ShowTitleScreen:
     sta STR_PTR_HI
     jsr DrawString
 
-    lda #5
+    lda #6
     sta TMP_COL
-    lda #112
+    lda #98
     sta TMP_Y
     lda #<str_ctrl2
     sta STR_PTR_LO
@@ -589,7 +827,7 @@ ShowTitleScreen:
 
     lda #6
     sta TMP_COL
-    lda #134
+    lda #114
     sta TMP_Y
     lda #<str_press
     sta STR_PTR_LO
@@ -701,17 +939,42 @@ _dbc_exp:
 +   sta TEMP_VAL4
 
     ; Compute screen Y = TMP_Y + x*2 and +1
+    ; Arcade 3D two-tone styling: rows 0..2 bright White, rows 3..7 warm Orange/Blue striped!
     txa
     asl
     clc
     adc TMP_Y
     sta TEMP_VAL2
+    cpx #3
+    bcc _dbc_white_lines
+    ; Lower half: Orange stripe on even line, bright White on odd line for rich arcade chrome!
+    lda TEMP_VAL3
+    and #$AA
+    beq +
+    ora #$80
++   pha
+    lda TEMP_VAL4
+    and #$D5
+    beq +
+    ora #$80
++   pha
+    ldy TEMP_VAL2
+    jsr _dbc_plot_line      ; White highlight line
+    pla
+    sta TEMP_VAL4
+    pla
+    sta TEMP_VAL3
+    ldy TEMP_VAL2
+    iny
+    jsr _dbc_plot_line      ; Orange shaded line
+    jmp _dbc_next_r
+_dbc_white_lines:
     ldy TEMP_VAL2
     jsr _dbc_plot_line
     ldy TEMP_VAL2
     iny
     jsr _dbc_plot_line
-
+_dbc_next_r:
     inx
     cpx #8
     bcc _dbc_row
@@ -761,8 +1024,9 @@ ShowStageIntro:
     sta STR_PTR_HI
     jsr DrawString
 
-    ; Wait ~30 frames unless Space/Fire pressed
-    ldx #30
+    ; Play upbeat Stage Start fanfare, then wait briefly unless Space/Fire pressed
+    jsr PlayStageStartJingle
+    ldx #18
 _ssi_wait:
     lda BTN0
     bmi _ssi_done
@@ -814,6 +1078,7 @@ _dsc_set:
     lda #>str_clear_msg
     sta STR_PTR_HI
     jsr DrawString
+    jsr PlayStageClearJingle
 
     lda stage_timer
     beq _dsc_next
@@ -832,7 +1097,7 @@ _dsc_bonus_loop:
     jsr CheckUpdateHiScore
 
 _dsc_next:
-    ldx #35
+    ldx #20
 -   jsr FrameSync
     dex
     bne -
@@ -879,7 +1144,8 @@ _sgo_set:
     lda #>str_over_msg
     sta STR_PTR_HI
     jsr DrawString
-    ldx #65
+    jsr PlayGameOverJingle
+    ldx #40
 -   jsr FrameSync
     dex
     bne -
@@ -940,7 +1206,7 @@ _ls_clamped:
 -   sta p1_track, x
     sta p2_track, x
     inx
-    cpx #TRACK_STRIDE
+    cpx #TRACK_SIZE
     bcc -
 
     lda #0
@@ -957,6 +1223,13 @@ _ls_clamped:
     sta fire_held
     sta fire_cooldown
     sta timer_sub_cnt
+    sta kbd_dir
+    sta kbd_vdir
+    sta kbd_hold
+    sta kbd_coast
+    sta sfx_id
+    sta sfx_len
+    sta sfx_prio
 
     ; Clear TileMap ($0800..$097B) & BgCache ($0980..$1DBF)
     ldx #0
@@ -1152,6 +1425,9 @@ _dlm_loop:
     beq _dlm_rect
     cmp #3
     beq _dlm_cone
+    cmp #4
+    bne _dlm_done
+    jmp _dlm_disc
 _dlm_done:
     rts
 
@@ -1284,6 +1560,80 @@ _dlmc_w2rs:
 _dlmc_ny:
     inx
     jmp _dlmc_y
+
+_dlm_disc:
+    ; .byte 4, cy, cx_px, radius (1..15), mat
+    iny
+    lda (PTR2_LO), y
+    sta lm_y            ; cy
+    iny
+    lda (PTR2_LO), y
+    sta lm_cx           ; cx_px
+    iny
+    lda (PTR2_LO), y
+    sta lm_rad          ; radius (1..15)
+    iny
+    lda (PTR2_LO), y
+    sta lm_pe           ; mat
+    iny
+    sty lm_cnt
+
+    ldx lm_rad
+    lda lm_sq_tbl, x
+    sta lm_r2           ; r^2
+    lda #0
+    sta lm_dy           ; dy = 0..radius
+_dlmd_loop:
+    ldx lm_dy
+    lda lm_r2
+    sec
+    sbc lm_sq_tbl, x    ; rem = r^2 - dy^2
+    sta TEMP_VAL4
+    ldx lm_rad          ; find largest dx <= rad with dx^2 <= rem
+_dlmd_sqrt:
+    lda lm_sq_tbl, x
+    cmp TEMP_VAL4
+    bcc _dlmd_have_dx
+    beq _dlmd_have_dx
+    dex
+    bne _dlmd_sqrt
+_dlmd_have_dx:
+    stx TEMP_VAL4
+    lda lm_cx
+    sec
+    sbc TEMP_VAL4
+    bcs +
+    lda #0
++   sta lm_x1
+    lda lm_cx
+    clc
+    adc TEMP_VAL4
+    bcs _dlmd_clamp_r
+    cmp #PLAY_W
+    bcc +
+_dlmd_clamp_r:
+    lda #PLAY_W - 1
++   sta lm_x2
+    lda lm_y
+    sec
+    sbc lm_dy
+    tax
+    jsr _lm_draw_px_span
+    lda lm_dy
+    beq _dlmd_next
+    lda lm_y
+    clc
+    adc lm_dy
+    tax
+    jsr _lm_draw_px_span
+_dlmd_next:
+    inc lm_dy
+    lda lm_dy
+    cmp lm_rad
+    bcc _dlmd_loop
+    beq _dlmd_loop
+    ldy lm_cnt
+    jmp _dlm_loop
 
 ; Pixel-accurate BgCache span blitter with Apple II parity-matched color
 ; Preserves X (scanline), TEMP_VAL4, PTR2_LO/HI, lm_*
@@ -1428,6 +1778,7 @@ _ldps_done:
 _ldps_ret:
     rts
 
+lm_sq_tbl:      .byte 0, 1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144, 169, 196, 225
 lm_left_mask:   .byte $7F, $7E, $7C, $78, $70, $60, $40
 lm_right_mask:  .byte $01, $03, $07, $0F, $1F, $3F, $7F
 lm_rim_l:       .byte $03, $06, $0C, $18, $30, $60, $40
@@ -1747,7 +2098,7 @@ _sht_l:
     cld
     jsr CheckUpdateHiScore
     jsr SetHudScoreDirty
-    jsr PlayPopSound
+    jsr PlayShatterSound
 
     ; Drop item ~50% on breakable blocks
     jsr NextRand
@@ -1926,6 +2277,23 @@ _dsop_no_frz:
     sta STR_PTR_HI
 _dsop_s2:
     jsr DrawString
+
+    lda #34
+    sta TMP_COL
+    lda sfx_muted
+    bne _dsop_muted
+    lda #<str_sfx_on
+    sta STR_PTR_LO
+    lda #>str_sfx_on
+    sta STR_PTR_HI
+    jmp _dsop_s3
+_dsop_muted:
+    lda #<str_sfx_off
+    sta STR_PTR_LO
+    lda #>str_sfx_off
+    sta STR_PTR_HI
+_dsop_s3:
+    jsr DrawString
     rts
 
 DrawBCDByte:
@@ -2072,7 +2440,7 @@ _dch_l:
     rts
 
 ; ===================================================================
-; CONTROLS (KEYBOARD + OPTIONAL ANALOG JOYSTICK)
+; CONTROLS (RESPONSIVE APPLE //e AKD KEYBOARD + OPTIONAL JOYSTICK)
 ; ===================================================================
 ReadControls:
     lda #0
@@ -2128,15 +2496,23 @@ _rc_jy:
 
 _rc_kbd:
     lda KBD
-    bmi +
-    jmp _rc_eval_fire
-+   bit KBDSTRB
+    bmi _rc_new_key
+    jmp _rc_chk_hold
 
-    cmp #$9B            ; ESC
+_rc_new_key:
+    bit KBDSTRB         ; Acknowledge strobe immediately
+
+    cmp #$9B            ; ESC -> quit cleanly
     bne +
     lda #0
     sta game_running
     rts
++   cmp #$CD            ; 'M' -> toggle sound mute
+    bne +
+    jmp _rc_mute
++   cmp #$ED            ; 'm'
+    bne +
+    jmp _rc_mute
 +
     ; Stage warp keys '1'..'9' and 'N'
     cmp #$B1
@@ -2149,88 +2525,167 @@ _rc_kbd:
     jsr LoadStage
     rts
 +   cmp #$CE            ; 'N'
-    beq _rc_next_stg
-    cmp #$EE            ; 'n'
-    beq _rc_next_stg
-
-    ; Movement keys
-    cmp #$88            ; Left arrow
+    bne +
+    jmp _rc_next_stg
++   cmp #$EE            ; 'n'
+    bne +
+    jmp _rc_next_stg
++
+    ; Compact table scan for movement & fire keys (Zero branch-distance issues!)
+    ; Action codes: 1=Left, 2=Right, 3=Up, 4=Down, 5=Fire
+    ldx #0
+_rc_scan:
+    ldy rc_key_tbl, x
+    beq _rc_unrec
+    cmp rc_key_tbl, x
+    beq _rc_matched
+    inx
+    bne _rc_scan
+_rc_matched:
+    lda rc_act_tbl, x
+    cmp #1
     beq _rc_l
-    cmp #$C1            ; 'A'
-    beq _rc_l
-    cmp #$E1            ; 'a'
-    beq _rc_l
-    cmp #$CA            ; 'J'
-    beq _rc_l
-    cmp #$EA            ; 'j'
-    beq _rc_l
+    cmp #2
+    beq _rc_r
+    cmp #3
+    beq _rc_u
+    cmp #4
+    beq _rc_d
+    jmp _rc_f
 
-    cmp #$95            ; Right arrow
-    beq _rc_r
-    cmp #$C4            ; 'D'
-    beq _rc_r
-    cmp #$E4            ; 'd'
-    beq _rc_r
-    cmp #$CC            ; 'L'
-    beq _rc_r
-    cmp #$EC            ; 'l'
-    beq _rc_r
+_rc_unrec:
+    ; Unrecognized key: stop movement
+    lda #0
+    sta kbd_dir
+    sta kbd_vdir
+    sta kbd_hold
+    jmp _rc_apply_kbd
 
-    cmp #$8B            ; Up arrow
-    beq _rc_u
-    cmp #$D7            ; 'W'
-    beq _rc_u
-    cmp #$F7            ; 'w'
-    beq _rc_u
-    cmp #$C9            ; 'I'
-    beq _rc_u
-    cmp #$E9            ; 'i'
-    beq _rc_u
-
-    cmp #$8A            ; Down arrow
-    beq _rc_d
-    cmp #$D3            ; 'S'
-    beq _rc_d
-    cmp #$F3            ; 's'
-    beq _rc_d
-    cmp #$CB            ; 'K'
-    beq _rc_d
-    cmp #$EB            ; 'k'
-    beq _rc_d
-
-    cmp #$A0            ; Space
-    beq _rc_f
-    cmp #$8D            ; Return
-    beq _rc_f
-    jmp _rc_eval_fire
+_rc_mute:
+    lda sfx_muted
+    eor #1
+    sta sfx_muted
+    jsr SetHudStatusDirty
+    jmp _rc_apply_kbd
 
 _rc_next_stg:
     inc stage_num
     jsr LoadStage
     rts
+
 _rc_l:
-    lda #1
-    sta player_dir
-    jmp _rc_eval_fire
+    lda kbd_dir
+    cmp #1
+    beq +
+    lda #0
+    sta kbd_hold
++   lda #1
+    sta kbd_dir
+    lda #0
+    sta kbd_vdir
+    lda #4
+    sta kbd_coast
+    jmp _rc_apply_kbd
+
 _rc_r:
-    lda #2
-    sta player_dir
-    jmp _rc_eval_fire
+    lda kbd_dir
+    cmp #2
+    beq +
+    lda #0
+    sta kbd_hold
++   lda #2
+    sta kbd_dir
+    lda #0
+    sta kbd_vdir
+    lda #4
+    sta kbd_coast
+    jmp _rc_apply_kbd
+
 _rc_u:
     lda #1
-    sta player_vdir
-    jmp _rc_eval_fire
+    sta kbd_vdir
+    lda #0
+    sta kbd_dir
+    sta kbd_hold
+    lda #4
+    sta kbd_coast
+    jmp _rc_apply_kbd
+
 _rc_d:
     lda #2
-    sta player_vdir
-    jmp _rc_eval_fire
+    sta kbd_vdir
+    lda #0
+    sta kbd_dir
+    sta kbd_hold
+    lda #4
+    sta kbd_coast
+    jmp _rc_apply_kbd
+
 _rc_f:
     inc fire_requested
+    ; Keep current kbd_dir/kbd_vdir so Buster can run & shoot seamlessly!
+    jmp _rc_apply_kbd
+
+_rc_chk_hold:
+    ; No new strobe: check hardware Apple //e Any-Key-Down ($C010 bit 7)
+    lda is_apple2e
+    beq _rc_legacy_coast
+    lda KBDSTRB         ; Bit 7 = 1 if ANY key is physically held down!
+    bmi _rc_still_held
+    ; Key released -> instant arcade stop!
+    lda #0
+    sta kbd_dir
+    sta kbd_vdir
+    sta kbd_hold
+    jmp _rc_apply_kbd
+
+_rc_still_held:
+    ; Smooth Vulcan rapid-fire when Space ($20) is held down
+    lda player_weapon
+    cmp #WPN_VULCAN
+    bne _rc_apply_kbd
+    lda KBD
+    and #$7F
+    cmp #$20
+    bne _rc_apply_kbd
+    inc fire_requested
+    jmp _rc_apply_kbd
+
+_rc_legacy_coast:
+    lda kbd_coast
+    beq _rc_stop_leg
+    dec kbd_coast
+    bne _rc_apply_kbd
+_rc_stop_leg:
+    lda #0
+    sta kbd_dir
+    sta kbd_vdir
+    sta kbd_hold
+
+_rc_apply_kbd:
+    lda player_dir
+    bne +
+    lda kbd_dir
+    sta player_dir
++   lda player_vdir
+    bne +
+    lda kbd_vdir
+    sta player_vdir
++   lda player_dir
+    beq _rc_rst_hold
+    lda kbd_hold
+    cmp #255
+    bcs _rc_eval_fire
+    inc kbd_hold
+    jmp _rc_eval_fire
+_rc_rst_hold:
+    lda #0
+    sta kbd_hold
 
 _rc_eval_fire:
     lda fire_requested
     beq _rc_rel
-    ; For Vulcan allow rapid-fire while held; other weapons require tap or short auto
+    ; For Vulcan allow rapid-fire while held; other weapons require tap
     lda player_weapon
     cmp #WPN_VULCAN
     beq +
@@ -2247,6 +2702,20 @@ _rc_rel:
     sta fire_held
 _rc_done:
     rts
+
+; Compact key-to-action table: Arrows, QWERTY (WASD), AZERTY (ZQSD), IJKL, Space/Return
+rc_key_tbl:
+    .byte $88,$C1,$E1,$D1,$F1,$CA,$EA   ; Left:  <- A a Q q J j
+    .byte $95,$C4,$E4,$CC,$EC           ; Right: -> D d L l
+    .byte $8B,$D7,$F7,$DA,$FA,$C9,$E9   ; Up:    ^  W w Z z I i
+    .byte $8A,$D3,$F3,$CB,$EB           ; Down:  v  S s K k
+    .byte $A0,$8D, 0                    ; Fire:  Space, Return, Terminator
+rc_act_tbl:
+    .byte 1,1,1,1,1,1,1
+    .byte 2,2,2,2,2
+    .byte 3,3,3,3,3,3,3
+    .byte 4,4,4,4,4
+    .byte 5,5
 
 ReadDualPaddles:
     ldx #0
@@ -2321,13 +2790,18 @@ _tfw_set_v:
     lda player_weapon
     cmp #WPN_VULCAN
     bne _tfw_cd_std
-    lda #4
-    jmp _tfw_set_cd
-_tfw_cd_std:
-    lda #6
-_tfw_set_cd:
+    lda #3
     sta fire_cooldown
-    lda #6
+    lda #5
+    sta player_shoot_timer
+    lda #3
+    sta player_anim
+    jsr PlayVulcanSound
+    rts
+_tfw_cd_std:
+    lda #4
+    sta fire_cooldown
+    lda #5
     sta player_shoot_timer
     lda #3
     sta player_anim
@@ -2572,7 +3046,7 @@ _up_try_dn:
     rts
 
 _snap_ladder:
-    ; TEMP_VAL = ladder col (1..18). Snap player_x if |diff| <= 10. Returns C=1 if too far
+    ; TEMP_VAL = ladder col (1..18). Snap player_x if |diff| <= 12. Returns C=1 if too far
     ldx TEMP_VAL
     lda col14_table, x
     sta TEMP_VAL2
@@ -2582,7 +3056,7 @@ _snap_ladder:
     eor #$FF
     clc
     adc #1
-+   cmp #11
++   cmp #13
     bcs _sl_far
     lda TEMP_VAL2
     sta player_x
@@ -2594,16 +3068,40 @@ _sl_far:
 
 _up_walk:
     lda player_dir
-    beq _up_idle
-    cmp #1
+    bne +
+    jmp _up_idle
++   cmp #1
     bne _up_right
 
-    ; Walk Left (facing = 1)
+    ; Walk Left (facing = 1): 2px pinpoint tap on frame 1, brisk 4px/frame sprint (EVEN X!) when held
     lda #1
     sta player_facing
+    jsr _try_step_left2
+    bcc +
+    jmp _up_idle
++   lda kbd_hold
+    cmp #2
+    bcc _up_walk_anim
+    jsr _try_step_left2
+    jmp _up_walk_anim
+
+_up_right:
+    lda #0
+    sta player_facing
+    jsr _try_step_right2
+    bcc +
+    jmp _up_idle
++   lda kbd_hold
+    cmp #2
+    bcc _up_walk_anim
+    jsr _try_step_right2
+    jmp _up_walk_anim
+
+_try_step_left2:
+    ; Attempts a 2px step left. Returns C=0 if moved, C=1 if blocked
     lda player_x
     cmp #PLAYER_SPEED
-    bcc _up_idle
+    bcc _tsl_blk
     sec
     sbc #PLAYER_SPEED
     sta TMP_X
@@ -2613,19 +3111,22 @@ _up_walk:
     sta TMP_Y
     jsr GetTileAtPlayXY
     jsr IsSolidOrBreak
-    bcs _up_idle
+    bcs _tsl_blk
     lda TMP_X
     sta player_x
-    jmp _up_walk_anim
+    clc
+    rts
+_tsl_blk:
+    sec
+    rts
 
-_up_right:
-    lda #0
-    sta player_facing
+_try_step_right2:
+    ; Attempts a 2px step right. Returns C=0 if moved, C=1 if blocked
     lda player_x
     clc
     adc #PLAYER_SPEED
     cmp #PLAY_W - PLAYER_W + 1
-    bcs _up_idle
+    bcs _tsl_blk
     sta TEMP_VAL2
     clc
     adc #PLAYER_W - 1
@@ -2636,9 +3137,11 @@ _up_right:
     sta TMP_Y
     jsr GetTileAtPlayXY
     jsr IsSolidOrBreak
-    bcs _up_idle
+    bcs _tsl_blk
     lda TEMP_VAL2
     sta player_x
+    clc
+    rts
 
 _up_walk_anim:
     lda player_shoot_timer
@@ -2818,7 +3321,7 @@ _uw_hit_solid:
     sta wire_state, x
     lda #75
     sta wire_timer, x
-    jsr PlayBounceSound
+    jsr PlayAnchorSound
     jmp _uw_next
 _uw_off:
     lda #WIRE_OFF
@@ -2861,7 +3364,11 @@ UpdateTimer:
     dec stage_timer
     jsr SetHudTimerDirty
     lda stage_timer
-    bne _ut_done
+    beq _ut_timeover
+    cmp #11
+    bcs _ut_done
+    jsr PlayTickSound
+    jmp _ut_done
 _ut_timeover:
     ; Time ran out!
     jsr PlayDeathSound
@@ -2932,7 +3439,7 @@ SpawnSplash:
     cpx #MAX_SPLASH
     bcc -
     ldx #0
-+   lda #5
++   lda #6
     sta splash_timer, x
     lda TEMP_VAL3
     sta splash_col_byte, x
@@ -3054,9 +3561,17 @@ _ui_next:
 
 ApplyItemEffect:
     ; A = item type (0..7)
+    cmp #ITEM_1UP
+    bne _aie_sfx_norm
+    pha
+    jsr Play1UpSound
+    pla
+    jmp _aie_chk
+_aie_sfx_norm:
     pha
     jsr PlayPowerupSound
     pla
+_aie_chk:
     cmp #ITEM_DOUBLE
     bne +
     lda #WPN_DOUBLE
@@ -3551,6 +4066,8 @@ _cc_done:
 ; POP & SPLIT BUBBLE + ITEM DROP + SPLASH
 ; ===================================================================
 PopBubble:
+    ldx OBJ_IDX
+    ldy ball_size, x
     jsr PlayPopSound
     ldx OBJ_IDX
 
@@ -4061,7 +4578,11 @@ _dp_go:
     sta TEMP_LINES
     lda #$80
     sta sh_pal
+    lda #1
+    sta sh_mask_on      ; Crisp 1px black arcade outline around Buster!
     jsr BlitShifted2ByteSprite
+    lda #0
+    sta sh_mask_on
 
     ; Shield barrier sparkles when active
     lda player_shield
@@ -4141,17 +4662,21 @@ _dsb_setup:
     sta cur_blit_w
     lda ball_heights, y
     sta cur_blit_h
-    lda ball_mult_lo, y
-    sta _dbb_mul_smc + 1
-    lda ball_mult_hi, y
-    sta _dbb_mul_smc + 2
-
     lda ball_spr_lo, y
     sta SRC_LO
     lda ball_spr_hi, y
     sta SRC_HI
 
-    ; Lookup shift offset pointer via SMC
+    cpy #3
+    bcs +
+    jmp _dsb_dynamic    ; Sizes 0 (XL), 1 (L), 2 (M): fast runtime <=3-bit shift!
++
+
+    ; Sizes 2 (M) & 3 (S): ultra-fast pre-shifted table blit!
+    lda ball_mult_lo, y
+    sta _dbb_mul_smc + 1
+    lda ball_mult_hi, y
+    sta _dbb_mul_smc + 2
     lda ball_shf_lo_ptr_l, y
     sta _dbs_lo_smc + 1
     lda ball_shf_lo_ptr_h, y
@@ -4178,7 +4703,7 @@ _dbs_hi_smc:
     adc SRC_HI
     sta PTR2_HI
 
-    ; Generic N-byte x H-line OR blitter
+    ; Generic N-byte x H-line blitter
     ldx #0
 _dbb_row:
     txa
@@ -4224,6 +4749,186 @@ _dbb_next_row:
     bcc _dbb_row
     rts
 
+; Fast Runtime-Shifted Blitter for XL (4->5 bytes) & L (3->4 bytes) balls
+; Uses <=3 shifts (left for shift 0..3, right for shift 4..6) for max speed!
+_dsb_dynamic:
+    lda cur_blit_w
+    sec
+    sbc #1
+    sta cur_src_w       ; 4 for XL, 3 for L
+
+    ldx TMP_X
+    lda div7_table, x
+    clc
+    adc #2
+    sta TMP_COL
+    lda mod7_table, x
+    sta TMP_SHIFT
+
+    lda #0
+    sta TEMP_VAL2       ; source offset (advances by cur_src_w each row)
+    ldx #0              ; row counter 0..cur_blit_h-1
+_dsbd_row:
+    txa
+    clc
+    adc TMP_Y
+    cmp #FLOOR_Y
+    bcc +
+    jmp _dsbd_skip
++   cmp #CEILING_Y
+    bcs +
+    jmp _dsbd_skip
++   tay
+    lda hgr_lo, y
+    sta PTR_LO
+    lda hgr_hi, y
+    clc
+    adc DRAW_PAGE_OFF
+    sta PTR_HI
+
+    ; Clear 5-byte shift buffer
+    lda #0
+    sta sh_row+0
+    sta sh_row+1
+    sta sh_row+2
+    sta sh_row+3
+    sta sh_row+4
+
+    lda TMP_SHIFT
+    cmp #4
+    bcs _dsbd_load_r
+
+    ; Shift 0..3: load into sh_row[0..src_w-1] and shift LEFT TMP_SHIFT times
+    ldy TEMP_VAL2
+    lda (SRC_LO), y
+    sta sh_row+0
+    iny
+    lda (SRC_LO), y
+    sta sh_row+1
+    lda cur_src_w
+    cmp #3
+    bcc +
+    iny
+    lda (SRC_LO), y
+    sta sh_row+2
+    lda cur_src_w
+    cmp #4
+    bcc +
+    iny
+    lda (SRC_LO), y
+    sta sh_row+3
++   ldy TMP_SHIFT
+    bne _dsbd_shl
+    jmp _dsbd_blit
+_dsbd_shl:
+    asl sh_row+4
+    lda sh_row+3
+    asl
+    bpl +
+    inc sh_row+4
+    and #$7F
++   sta sh_row+3
+    lda sh_row+2
+    asl
+    bpl +
+    inc sh_row+3
+    and #$7F
++   sta sh_row+2
+    lda sh_row+1
+    asl
+    bpl +
+    inc sh_row+2
+    and #$7F
++   sta sh_row+1
+    lda sh_row+0
+    asl
+    bpl +
+    inc sh_row+1
+    and #$7F
++   sta sh_row+0
+    dey
+    bne _dsbd_shl
+    jmp _dsbd_blit
+
+_dsbd_load_r:
+    ; Shift 4..6: load into sh_row[1..src_w] and shift RIGHT (7 - TMP_SHIFT) times!
+    ldy TEMP_VAL2
+    lda (SRC_LO), y
+    sta sh_row+1
+    iny
+    lda (SRC_LO), y
+    sta sh_row+2
+    lda cur_src_w
+    cmp #3
+    bcc +
+    iny
+    lda (SRC_LO), y
+    sta sh_row+3
+    lda cur_src_w
+    cmp #4
+    bcc +
+    iny
+    lda (SRC_LO), y
+    sta sh_row+4
++   lda #7
+    sec
+    sbc TMP_SHIFT
+    tay                 ; 1..3 right shifts!
+_dsbd_shr:
+    lsr sh_row+0
+    lsr sh_row+1
+    bcc +
+    lda sh_row+0
+    ora #$40
+    sta sh_row+0
++   lsr sh_row+2
+    bcc +
+    lda sh_row+1
+    ora #$40
+    sta sh_row+1
++   lsr sh_row+3
+    bcc +
+    lda sh_row+2
+    ora #$40
+    sta sh_row+2
++   lsr sh_row+4
+    bcc +
+    lda sh_row+3
+    ora #$40
+    sta sh_row+3
++   dey
+    bne _dsbd_shr
+
+_dsbd_blit:
+    ; Blit cur_blit_w bytes from sh_row[0..] to (PTR_LO), TMP_COL+k
+    stx TEMP_VAL3       ; preserve row counter X
+    ldx #0
+    ldy TMP_COL
+_dsbd_bcol:
+    lda sh_row, x
+    beq +
+    cpy #38
+    bcs +
+    ora #$80
+    and cur_color_mask
+    sta (PTR_LO), y
++   iny
+    inx
+    cpx cur_blit_w
+    bcc _dsbd_bcol
+    ldx TEMP_VAL3
+
+_dsbd_skip:
+    lda TEMP_VAL2
+    clc
+    adc cur_src_w
+    sta TEMP_VAL2
+    inx
+    cpx cur_blit_h
+    bcs +
+    jmp _dsbd_row
++   rts
+
 DrawWireSlot:
     ; Input: Y = wire slot index
     sty TEMP_VAL4
@@ -4247,11 +4952,15 @@ DrawWireSlot:
     sta SRC_HI
     lda #$80
     sta sh_pal
+    lda #0
+    sta sh_mask_on
     lda #6
     sta TEMP_LINES
     jmp BlitShifted2ByteSprite
 
 _dws_harpoon:
+    lda #0
+    sta sh_mask_on
     lda wire_state, y
     cmp #WIRE_ANCHOR
     bne _dws_tip
@@ -4393,11 +5102,15 @@ _bs2_sh:
     bne _bs2_sh
 
 _bs2_blit:
+    lda sh_mask_on
+    bne _bs2_masked
+
+    ; Fast additive OR-blit (weapons / harpoon / vulcan)
     ldy TMP_COL
     lda sh_b0
     beq _bs2_c1
     cpy #38
-    bcs _bs2_next
+    bcs _bs2_tramp
     ora sh_pal
     ora (PTR_LO), y
     sta (PTR_LO), y
@@ -4406,18 +5119,131 @@ _bs2_c1:
     lda sh_b1
     beq _bs2_c2
     cpy #38
-    bcs _bs2_next
+    bcs _bs2_tramp
     ora sh_pal
     ora (PTR_LO), y
     sta (PTR_LO), y
 _bs2_c2:
     iny
     lda sh_b2
+    beq _bs2_tramp
+    cpy #38
+    bcs _bs2_tramp
+    ora sh_pal
+    ora (PTR_LO), y
+    sta (PTR_LO), y
+_bs2_tramp:
+    jmp _bs2_next
+
+_bs2_masked:
+    ; Compute 1-pixel horizontal black outline halo mask around sh_b0..sh_b2!
+    ; sh_m0 = (sh_b0 | (sh_b0<<1) | (sh_b0>>1)) & $7F | ((sh_b1 & 1) << 6)
+    lda sh_b0
+    asl
+    ora sh_b0
+    sta sh_m0
+    lda sh_b0
+    lsr
+    ora sh_m0
+    and #$7F
+    sta sh_m0
+    lda sh_b1
+    lsr
+    bcc +
+    lda sh_m0
+    ora #$40
+    sta sh_m0
++
+    ; sh_m1 = (sh_b1 | (sh_b1<<1) | (sh_b1>>1)) & $7F | ((sh_b0 & $40)>>6) | ((sh_b2 & 1)<<6)
+    lda sh_b1
+    asl
+    ora sh_b1
+    sta sh_m1
+    lda sh_b1
+    lsr
+    ora sh_m1
+    and #$7F
+    sta sh_m1
+    lda sh_b0
+    and #$40
+    beq +
+    lda sh_m1
+    ora #$01
+    sta sh_m1
++   lda sh_b2
+    lsr
+    bcc +
+    lda sh_m1
+    ora #$40
+    sta sh_m1
++
+    ; sh_m2 = (sh_b2 | (sh_b2<<1) | (sh_b2>>1)) & $7F | ((sh_b1 & $40)>>6)
+    lda sh_b2
+    asl
+    ora sh_b2
+    sta sh_m2
+    lda sh_b2
+    lsr
+    ora sh_m2
+    and #$7F
+    sta sh_m2
+    lda sh_b1
+    and #$40
+    beq +
+    lda sh_m2
+    ora #$01
+    sta sh_m2
++
+    ; Blit byte 0 with crisp black outline & zero background palette clash (preserves X!)
+    ldy TMP_COL
+    lda sh_m0
+    beq _bs2_mc1
+    cpy #38
+    bcs _bs2_next
+    eor #$FF            ; bit 7 stays 1 -> preserves bg palette if sh_b0==0
+    and (PTR_LO), y
+    sta TEMP_VAL3
+    lda sh_b0
+    beq +
+    ora TEMP_VAL3
+    ora sh_pal
+    jmp _bs2_wr0
++   lda TEMP_VAL3
+_bs2_wr0:
+    sta (PTR_LO), y
+_bs2_mc1:
+    iny
+    lda sh_m1
+    beq _bs2_mc2
+    cpy #38
+    bcs _bs2_next
+    eor #$FF
+    and (PTR_LO), y
+    sta TEMP_VAL3
+    lda sh_b1
+    beq +
+    ora TEMP_VAL3
+    ora sh_pal
+    jmp _bs2_wr1
++   lda TEMP_VAL3
+_bs2_wr1:
+    sta (PTR_LO), y
+_bs2_mc2:
+    iny
+    lda sh_m2
     beq _bs2_next
     cpy #38
     bcs _bs2_next
+    eor #$FF
+    and (PTR_LO), y
+    sta TEMP_VAL3
+    lda sh_b2
+    beq +
+    ora TEMP_VAL3
     ora sh_pal
-    ora (PTR_LO), y
+    jmp _bs2_wr2
++   lda TEMP_VAL3
+_bs2_wr2:
     sta (PTR_LO), y
 _bs2_next:
     inx
@@ -4454,14 +5280,23 @@ DrawItemSlot:
     jmp BlitUnshifted2x12
 
 DrawSplashSlot:
-    ; Input: Y = splash slot
+    ; Input: Y = splash slot (2-frame animated burst!)
     lda splash_col_byte, y
     sta TMP_COL
     lda splash_y, y
     sta TMP_Y
+    lda splash_timer, y
+    cmp #4
+    bcc _dss_f2
     lda #<spr_pop_splash
     sta PTR2_LO
     lda #>spr_pop_splash
+    sta PTR2_HI
+    jmp BlitUnshifted2x12
+_dss_f2:
+    lda #<spr_pop_splash2
+    sta PTR2_LO
+    lda #>spr_pop_splash2
     sta PTR2_HI
 
 BlitUnshifted2x12:
@@ -4506,71 +5341,160 @@ _bu2_n:
     rts
 
 ; ===================================================================
-; SOUND SYNTHESIZER ($C030)
+; CYCLE-BUDGETED NON-BLOCKING ARCADE AUDIO ENGINE ($C030)
+; Replaces silent FrameSync delay with exact-cycle audio synthesis!
+; Sound effects play across multiple frames with ZERO animation slowdown!
 ; ===================================================================
-PlayShootSound:
-    ldx #12
-_pss_l:
-    bit SPEAKER
-    txa
-    asl
-    tay
--   dey
-    bne -
-    dex
-    bne _pss_l
-    rts
+SFX_BOUNCE  = 1
+SFX_TICK    = 2
+SFX_ANCHOR  = 3
+SFX_SHOOT   = 4
+SFX_VULCAN  = 5
+SFX_SHATTER = 6
+SFX_POP     = 7
+SFX_POWERUP = 8
+SFX_1UP     = 9
 
-PlayPopSound:
-    ldx #32
-_pps_l:
-    bit SPEAKER
-    jsr NextRand
-    and #$1E
+; Compact Table-Driven Non-Blocking Multi-Frame SFX Triggers!
+; Entry points load SFX index (0..8) and call StartSfx.
+PlayBounceSound:  lda #0
+                  jmp StartSfx
+PlayTickSound:    lda #1
+                  jmp StartSfx
+PlayAnchorSound:  lda #2
+                  jmp StartSfx
+PlayShootSound:   lda #3
+                  jmp StartSfx
+PlayVulcanSound:  lda #4
+                  jmp StartSfx
+PlayShatterSound: lda #5
+                  jmp StartSfx
+PlayPopSound:     ; Input: Y = ball size (0=XL..3=S) -> tuned pitch!
+                  lda sfx_pop_base, y
+                  sta sfx_base_pitch
+                  lda #6
+                  jsr StartSfx
+                  bcs +             ; ignored by higher prio
+                  lda sfx_base_pitch
+                  sta sfx_pitch
++                 rts
+PlayPowerupSound: lda #7
+                  jmp StartSfx
+Play1UpSound:     lda #8
+                  ; fall through
+
+StartSfx:
+    ; Input: A = sfx index (0..8). Returns C=1 if blocked by higher priority, C=0 if started.
+    tax
+    lda sfx_d_prio, x
+    cmp sfx_prio
+    bcc _ssfx_rej       ; Lower priority than active -> ignore
+    sta sfx_prio
+    lda sfx_d_len, x
+    sta sfx_len
+    lda #0
+    sta sfx_step
+    lda sfx_d_flags, x
+    sta sfx_flags
+    bmi _ssfx_tbl
+    lda sfx_d_p0, x
+    sta sfx_pitch
+    lda sfx_d_p1, x
+    sta sfx_slide
     clc
-    adc #4
-    tay
--   dey
-    bne -
-    dex
-    bne _pps_l
     rts
-
-PlayBounceSound:
-    ldx #3
-_pbs_l:
-    bit SPEAKER
-    ldy #70
--   dey
-    bne -
-    dex
-    bne _pbs_l
+_ssfx_tbl:
+    lda sfx_d_p0, x
+    sta sfx_tbl_lo
+    lda sfx_d_p1, x
+    sta sfx_tbl_hi
+    lda #0
+    sta sfx_slide
+    clc
     rts
-
-PlayPowerupSound:
-    ldx #24
-_ppu_l:
-    bit SPEAKER
-    lda #30
+_ssfx_rej:
     sec
-    sbc _ppu_tbl, x
-    tay
--   dey
-    bne -
-    dex
-    bne _ppu_l
     rts
-_ppu_tbl:
-    .byte 2,4,6,8,10,12,14,16,18,20,22,24,14,16,18,20,22,24,25,26,27,28,28,29,29
 
+; SFX Definition Tables (9 effects: Bounce, Tick, Anchor, Shoot, Vulcan, Shatter, Pop, Powerup, 1UP)
+sfx_d_prio:  .byte 1,   1,   2,   3,   3,   4,   5,   6,   7
+sfx_d_len:   .byte 2,   1,   2,   3,   2,   4,   3,   6,   8
+sfx_d_flags: .byte 0,   0,   $80, 0,   0,   1,   1,   $80, $80
+sfx_d_p0:    .byte 205, 46,  <sfx_tbl_anchor, 96, 30, 80, 120, <sfx_tbl_powerup, <sfx_tbl_1up
+sfx_d_p1:    .byte $FE, 0,   >sfx_tbl_anchor, $FE, 2, 1,  $FC, >sfx_tbl_powerup, >sfx_tbl_1up
+
+; Blocking jingles (ONLY used during non-gameplay transitions/pauses!)
 PlayDeathSound:
-    ldx #48
-_pds_l:
+    lda #<jingle_death
+    ldy #>jingle_death
+    jmp PlayJingleBlocking
+
+PlayStageStartJingle:
+    lda #<jingle_start
+    ldy #>jingle_start
+    jmp PlayJingleBlocking
+
+PlayStageClearJingle:
+    lda #<jingle_clear
+    ldy #>jingle_clear
+    jmp PlayJingleBlocking
+
+PlayGameOverJingle:
+    lda #<jingle_over
+    ldy #>jingle_over
+    ; fall through
+
+PlayJingleBlocking:
+    ; Input: A=lo, Y=hi ptr to pairs (pitch_D, duration_blocks), terminated by $00
+    sta PTR2_LO
+    sty PTR2_HI
+    lda sfx_muted
+    bne _pjb_done
+    ldy #0
+_pjb_loop:
+    lda (PTR2_LO), y
+    beq _pjb_done
+    sta TEMP_VAL        ; pitch D
+    iny
+    lda (PTR2_LO), y
+    sta TEMP_VAL2       ; duration (units of ~256 delay-steps)
+    iny
+    sty TEMP_VAL3
+    ; Play clean musical tone for TEMP_VAL2 units
+    lda TEMP_VAL2
+    sta sfx_bud_hi
+    lda #0
+    sta sfx_bud_lo
+_pjb_wave:
     bit SPEAKER
-    txa
-    tay
--   dey
+    ldx TEMP_VAL
+-   dex
     bne -
-    dex
-    bne _pds_l
+    lda sfx_bud_lo
+    sec
+    sbc TEMP_VAL
+    sta sfx_bud_lo
+    bcs _pjb_wave
+    dec sfx_bud_hi
+    bne _pjb_wave
+    ; Tiny ~2ms inter-note articulation gap for crisp arcade phrasing
+    ldx #80
+-   dex
+    bne -
+    ldy TEMP_VAL3
+    jmp _pjb_loop
+_pjb_done:
     rts
+
+; Sound Pitch Tables (Delay D: ~1023000 / (10*D + 40) Hz)
+; Musical notes: G4=250, C5=192, D5=171, D#5=161, E5=152, F5=143, F#5=135, G5=127, C6=95, E6=75, G6=63
+sfx_pop_base:    .byte 155, 122, 92, 68
+sfx_tbl_anchor:  .byte 60, 42
+sfx_tbl_powerup: .byte 192, 152, 127, 95, 75, 63
+sfx_tbl_1up:     .byte 192, 152, 127, 95, 127, 95, 75, 63
+
+; Jingles: (pitch_D, duration_hi), 0
+jingle_start:    .byte 248, 3, 192, 3, 152, 3, 127, 3, 95, 6, 0
+jingle_clear:    .byte 192, 3, 152, 3, 127, 3, 95, 4, 127, 3, 95, 8, 0
+jingle_death:    .byte 127, 3, 135, 3, 143, 3, 152, 3, 171, 4, 192, 6, 0
+jingle_over:     .byte 152, 5, 161, 5, 171, 5, 192, 10, 0

@@ -46,13 +46,13 @@ Ces créations combinent les contraintes matérielles d'époque (1 MHz, 48 Ko / 
 
 ---
 
-### 4. 🐦 Flappy Bird & Happy Bird 6502
+### 4. 🐦 Flappy Bird 6502
 * **Dossier du projet** : [`flappy/`](file:///flappy/) (Documentation détaillée : [`flappy/README.md`](file:///flappy/README.md))
-* **Fichiers sources** : [`flappy.asm`](file:///flappy/flappy.asm), [`happybird.asm`](file:///flappy/happybird.asm)
-* **Mode graphique** : HGR 280×192 avec Double Buffering (Pages 1 & 2).
+* **Fichiers sources** : [`flappy.asm`](file:///flappy/flappy.asm), [`flappy_data.asm`](file:///flappy/flappy_data.asm), [`build_flappy_assets.py`](file:///flappy/build_flappy_assets.py)
+* **Mode graphique** : HGR 280×192 avec Double Buffering (Pages 1 & 2 `$2000`/`$4000`, implantation `$6000`).
 * **Moteur & Caractéristiques** :
-  - **Flappy Bird** : Défilement parallaxe complet, skyline urbain, collines et physique inertielle.
-  - **Happy Bird** : Rendu bicolore avec rebords de tuyaux (*rims*) et calcul dynamique des scores.
+  - **Parallaxe 4 couches** : nuages, skyline urbain bleu avec fenêtres éclairées, buissons verts et bande d'herbe à chevrons diagonaux défilants.
+  - **Physique & Animation fidèles** : physique 8.8 nerveuse, 3 tuyaux ombrés 3D à vitesse régulière, 6 poses masquées de l'oiseau, écrans Intro / *GET READY!* / *GAME OVER* avec médailles et sortie propre en BASIC via `ESC`.
 
 ---
 
@@ -166,7 +166,7 @@ Le projet inclut une suite d'utilitaires Python pour faciliter le cycle de déve
 # Exemple avec Artillerie (implanté en $4000) :
 64tass -b artillerie.asm -o artillerie.bin
 
-# Exemple avec Flappy Bird (implanté en $0803) :
+# Exemple avec Flappy Bird (implanté en $6000) :
 64tass -b flappy.asm -o flappy.bin
 ```
 
@@ -214,7 +214,6 @@ Insérez l'image [`AI-ASM.DSK`](file:///AI-ASM.DSK) ou [`ANNIVERSAIRE.DSK`](file
 ```basic
 BRUN INVADERS
 BRUN FLAPPY
-BRUN HAPPYBIRD
 BRUN PONG
 BRUN ARTILLERIE
 BRUN PIPOPIPETTE

@@ -20,8 +20,7 @@ import bas2dsk
 # (asm_source, binary_file, catalog_name, load_address, description)
 GAMES = [
     (os.path.join("invaders", "invaders.asm"),       os.path.join("invaders", "invaders.bin"),       "INVADERS",    0x6000, "SPACE INVADERS (1978 HGR)"),
-    (os.path.join("flappy", "flappy.asm"),           os.path.join("flappy", "flappy.bin"),           "FLAPPY",      0x0803, "FLAPPY BIRD (PARALLAX HGR)"),
-    (os.path.join("flappy", "happybird.asm"),        os.path.join("flappy", "happybird.bin"),        "HAPPYBIRD",   0x6000, "HAPPY BIRD (HGR)"),
+    (os.path.join("flappy", "flappy.asm"),           os.path.join("flappy", "flappy.bin"),           "FLAPPY",      0x6000, "FLAPPY BIRD (PARALLAX HGR)"),
     (os.path.join("pong", "pong.asm"),               os.path.join("pong", "pong.bin"),               "PONG",        0x6000, "PONG ARCADE (HGR)"),
     (os.path.join("artillerie", "artillerie.asm"),   os.path.join("artillerie", "artillerie.bin"),   "ARTILLERIE",  0x4000, "ARTILLERIE (HGR)"),
     (os.path.join("pipopipette", "pipopipette.asm"), os.path.join("pipopipette", "pipopipette.bin"), "PIPOPIPETTE", 0x6000, "PIPOPIPETTE (HGR)"),
@@ -56,8 +55,10 @@ def build_disk():
     print("Formatting clean DOS 3.3 disk...")
     template_candidates = [
         "MASTER.DSK",
+        os.path.join(r"E:\Emulateurs\AppleWin", "DOS 3.3 System Master - 680-0210-A.dsk"),
         os.path.join(r"D:\Emulateurs\AppleWin", "Apple_DOS_3.3_Master.dsk"),
         os.path.join("scratch", "MASTER.DSK"),
+        DSK_NAME,
     ]
     template_path = next((p for p in template_candidates if os.path.exists(p)), None)
     if not template_path:
@@ -118,33 +119,31 @@ def build_disk():
         '40 VTAB 4: HTAB 5: PRINT "--------------------------------"\n'
         '50 VTAB 5: HTAB 3: PRINT "1. SPACE INVADERS (1978 HGR)"\n'
         '60 VTAB 6: HTAB 3: PRINT "2. FLAPPY BIRD (PARALLAX HGR)"\n'
-        '70 VTAB 7: HTAB 3: PRINT "3. HAPPY BIRD (HGR)"\n'
-        '80 VTAB 8: HTAB 3: PRINT "4. PONG ARCADE (HGR)"\n'
-        '90 VTAB 9: HTAB 3: PRINT "5. ARTILLERIE (HGR)"\n'
-        '100 VTAB 10: HTAB 3: PRINT "6. PIPOPIPETTE (HGR)"\n'
-        '110 VTAB 11: HTAB 3: PRINT "7. SNAKE HGR (280x192)"\n'
-        '120 VTAB 12: HTAB 3: PRINT "8. SNAKE LORES (GR 40x40)"\n'
-        '130 VTAB 13: HTAB 3: PRINT "9. SNAKE TEXTE (40x24)"\n'
-        '140 VTAB 14: HTAB 3: PRINT "A. SNAKE ACCELERATION (KIMI)"\n'
-        '145 VTAB 15: HTAB 3: PRINT "B. 1000 BORNES (MO5 1985)"\n'
-        '150 VTAB 16: HTAB 3: PRINT "P. PANG! ARCADE (1989 HGR)"\n'
-        '151 VTAB 17: HTAB 3: PRINT "K. CABBAGE PATCH KIDS (COLECO)"\n'
-        '152 VTAB 18: HTAB 3: PRINT "C. CALCUL DE PI (STREAMING)"\n'
-        '155 VTAB 19: HTAB 3: PRINT "M. JUKEBOX 2 VOIX (BACH)"\n'
-        '160 VTAB 20: HTAB 3: PRINT "Q. QUITTER VERS LE PROMPT DOS"\n'
-        '170 VTAB 21: HTAB 3: PRINT "--------------------------------"\n'
-        '180 VTAB 22: HTAB 3: PRINT "VOTRE CHOIX : ";\n'
+        '70 VTAB 7: HTAB 3: PRINT "3. PONG ARCADE (HGR)"\n'
+        '80 VTAB 8: HTAB 3: PRINT "4. ARTILLERIE (HGR)"\n'
+        '90 VTAB 9: HTAB 3: PRINT "5. PIPOPIPETTE (HGR)"\n'
+        '100 VTAB 10: HTAB 3: PRINT "6. SNAKE HGR (280x192)"\n'
+        '110 VTAB 11: HTAB 3: PRINT "7. SNAKE LORES (GR 40x40)"\n'
+        '120 VTAB 12: HTAB 3: PRINT "8. SNAKE TEXTE (40x24)"\n'
+        '130 VTAB 13: HTAB 3: PRINT "9. SNAKE ACCELERATION (KIMI)"\n'
+        '145 VTAB 14: HTAB 3: PRINT "B. 1000 BORNES (MO5 1985)"\n'
+        '150 VTAB 15: HTAB 3: PRINT "P. PANG! ARCADE (1989 HGR)"\n'
+        '151 VTAB 16: HTAB 3: PRINT "K. CABBAGE PATCH KIDS (COLECO)"\n'
+        '152 VTAB 17: HTAB 3: PRINT "C. CALCUL DE PI (STREAMING)"\n'
+        '155 VTAB 18: HTAB 3: PRINT "M. JUKEBOX 2 VOIX (BACH)"\n'
+        '160 VTAB 19: HTAB 3: PRINT "Q. QUITTER VERS LE PROMPT DOS"\n'
+        '170 VTAB 20: HTAB 3: PRINT "--------------------------------"\n'
+        '180 VTAB 21: HTAB 3: PRINT "VOTRE CHOIX : ";\n'
         '190 GET A$: PRINT A$\n'
         '200 IF A$ = "1" THEN PRINT CHR$(4);"BRUN INVADERS"\n'
         '210 IF A$ = "2" THEN PRINT CHR$(4);"BRUN FLAPPY"\n'
-        '220 IF A$ = "3" THEN PRINT CHR$(4);"BRUN HAPPYBIRD"\n'
-        '230 IF A$ = "4" THEN PRINT CHR$(4);"BRUN PONG"\n'
-        '240 IF A$ = "5" THEN PRINT CHR$(4);"BRUN ARTILLERIE"\n'
-        '250 IF A$ = "6" THEN PRINT CHR$(4);"BRUN PIPOPIPETTE"\n'
-        '260 IF A$ = "7" THEN PRINT CHR$(4);"BRUN SNAKE-HGR"\n'
-        '270 IF A$ = "8" THEN PRINT CHR$(4);"BRUN SNAKE-GR"\n'
-        '280 IF A$ = "9" THEN PRINT CHR$(4);"BRUN SNAKE-TXT"\n'
-        '290 IF A$ = "A" OR A$ = "a" THEN PRINT CHR$(4);"BRUN SNAKE-KIMI"\n'
+        '220 IF A$ = "3" THEN PRINT CHR$(4);"BRUN PONG"\n'
+        '230 IF A$ = "4" THEN PRINT CHR$(4);"BRUN ARTILLERIE"\n'
+        '240 IF A$ = "5" THEN PRINT CHR$(4);"BRUN PIPOPIPETTE"\n'
+        '250 IF A$ = "6" THEN PRINT CHR$(4);"BRUN SNAKE-HGR"\n'
+        '260 IF A$ = "7" THEN PRINT CHR$(4);"BRUN SNAKE-GR"\n'
+        '270 IF A$ = "8" THEN PRINT CHR$(4);"BRUN SNAKE-TXT"\n'
+        '280 IF A$ = "9" THEN PRINT CHR$(4);"BRUN SNAKE-KIMI"\n'
         '295 IF A$ = "B" OR A$ = "b" THEN PRINT CHR$(4);"BRUN BORNES"\n'
         '300 IF A$ = "P" OR A$ = "p" THEN PRINT CHR$(4);"BRUN PANG"\n'
         '301 IF A$ = "K" OR A$ = "k" THEN PRINT CHR$(4);"BRUN CPK"\n'

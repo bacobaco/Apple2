@@ -1,11 +1,18 @@
 @echo off
 cd /d "%~dp0"
 echo ========================================================
-echo   Compilation et injection des Flappy Birds pour Apple II
+echo   Compilation et injection de Flappy Bird pour Apple II
 echo ========================================================
 echo.
 
-echo [1/3] Assemblage Flappy Bird (Parallax HGR)...
+echo [1/3] Generation des graphismes HGR (flappy_data.asm)...
+python build_flappy_assets.py
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERREUR] Echec de la generation des assets !
+    exit /b %ERRORLEVEL%
+)
+
+echo [2/3] Assemblage Flappy Bird (Parallax HGR Double Buffer @ $6000)...
 64tass -b flappy.asm -o flappy.bin
 if %ERRORLEVEL% NEQ 0 (
     echo [ERREUR] Echec de l'assemblage de flappy.asm !
@@ -13,23 +20,11 @@ if %ERRORLEVEL% NEQ 0 (
 )
 echo       Binaire genere : flappy.bin
 
-echo [2/3] Assemblage Happy Bird (HGR Double Buffering)...
-64tass -b happybird.asm -o happybird.bin
-if %ERRORLEVEL% NEQ 0 (
-    echo [ERREUR] Echec de l'assemblage de happybird.asm !
-    exit /b %ERRORLEVEL%
-)
-echo       Binaire genere : happybird.bin
-
 echo.
 echo [3/3] Injection dans AI-ASM.DSK...
-python ..\bas2dsk.py flappy.bin ..\AI-ASM.DSK "FLAPPY" 0803
+python ..\bas2dsk.py flappy.bin ..\AI-ASM.DSK "FLAPPY" 6000
 if %ERRORLEVEL% NEQ 0 (
     echo [ATTENTION] Impossible d'injecter FLAPPY dans AI-ASM.DSK
-)
-python ..\bas2dsk.py happybird.bin ..\AI-ASM.DSK "HAPPYBIRD" 6000
-if %ERRORLEVEL% NEQ 0 (
-    echo [ATTENTION] Impossible d'injecter HAPPYBIRD dans AI-ASM.DSK
 )
 
 echo.
