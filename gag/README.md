@@ -9,7 +9,7 @@ Refonte complète de l'aventure originale [`extracted/GAG2022.bas`](extracted/GA
 ## Démarrage rapide
 
 1. Ouvrir [`gag.dsk`](gag.dsk) dans **AppleWin** (ou tout émulateur Apple //e, lecteur 1).
-2. Booter la disquette : `HELLO` lance `INTRO` (`GAG.PIC` avec la musique complète *Popcorn*, puis diaporama aquarelle HGR des bâtiments St-Joseph `PH1.PIC`..`PH15.PIC` synchronisé en double page `$2000`/`$4000` avec *Popcorn* ; appuyer sur une touche à tout moment pour lancer `GAG`).
+2. Booter la disquette : `HELLO` lance `INTRO` (`GAG.PIC` avec barre de préchargement des 15 photos en RAM 128K, puis musique continue *Popcorn* et diaporama aquarelle HGR `PH1.PIC`..`PH15.PIC` en double page `$2000`/`$4000` **sans aucune coupure sonore** grâce à la décompression LZ77 entrelacée dans les silences staccato ; fallback 64K automatique ; appuyer sur une touche à tout moment pour lancer `GAG`).
 3. Commandes de base :
    - **Déplacements** : `N`, `S`, `E`, `O` (ou `ALLER ...`, `REVENIR` / `RETOUR`)
    - **Actions** : `EXAMINER`, `FOUILLER`, `LIRE`, `PRENDRE`, `OUVRIR`, `TAPER <CODE>`, `PARLER` (`BONJOUR`, `SALUT`, `MERCI`), `ACHETER`, `DONNER ... A ...`, `CALCULER`, `SIFFLER`, `LANCER`, `DISTRAIRE`, `VERSER ... DANS ...`, `TUER`
@@ -23,7 +23,7 @@ Refonte complète de l'aventure originale [`extracted/GAG2022.bas`](extracted/GA
 ## Architecture du dossier
 
 - [`build_gag.py`](build_gag.py) : générateur complet de la disquette (assembleurs 6502 intégrés, rendu HGR + sprites Pillow, conversion aquarelle OpenCV des photos, compression LZ77+RLE, compactage/tokenisation Applesoft BASIC et écriture DOS 3.3).
-- [`gag.dsk`](gag.dsk) : image disquette bootable prête à l'emploi (`32` fichiers, `528` secteurs occupés / `32` libres).
+- [`gag.dsk`](gag.dsk) : image disquette bootable prête à l'emploi (`33` fichiers, `534` secteurs occupés / `26` libres).
 - [`photos/`](photos/) : `15` photos des bâtiments de Saint-Joseph de Reims converties en `PH1.PIC`..`PH15.PIC` sur la disquette.
 - [`extracted/`](extracted/) : extraction des sources historiques (`GAG2022.bas`, `GAG.bas`, `HELLO.bas`, `FID.bas`).
 
@@ -43,7 +43,8 @@ python list_cat.py gag/gag.dsk -d --check
 | Plage RAM | Fichier | Taille | Rôle |
 | --- | --- | --- | --- |
 | `$0300–$039A` | `LZ.BIN` | `155 o` | Décompresseur LZ77 + RLE 6502 (`$1360` -> `$2000` via `CALL 768`, ou `$6000` -> `$2000/$4000` via `CALL 784`) |
-| `$0800–$1348` | `SPRITE.BIN` | `2 889 o` | Blitter HGR 6502 pour `12` sprites dynamiques (`CALL 2048`) |
+| `$0800–$1348` | `SPRITE.BIN` | `2 889 o` | Blitter HGR 6502 pour `12` sprites dynamiques (`CALL 2048`, chargé par `GAG`) |
+| `$0E00–$11F2` | `SLIDE.BIN` | `1 011 o` | Moteur 6502 diaporama 128K sans coupure (`Aux RAM` + `LC1/LC2` + `Main` + décompression LZ entrelacée dans les silences de *Popcorn*, chargé par `INTRO`) |
 | `$1360–$194F` | `*.PIC` | `max 1 519 o` | Scènes compressées (`GAG.PIC` + `ROOM1.PIC`..`ROOM10.PIC`) |
 | `$1980–$1FEF` | `MUSIC.BIN` | `1 648 o` | Synthétiseur 6502 pulse 25% (*Popcorn* + mode diaporama synchronisé + anim HGR + SFX, `CALL 6528`) |
 | `$2000–$3FFF` | Page HGR 1 | `8 192 o` | Mémoire vidéo haute résolution (Page 1) |

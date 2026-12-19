@@ -37,3 +37,5 @@ AI-ASM-UPDATED.DSK
 # Others
 package-lock.json
 .vscode/
+cfg/
+nvram/

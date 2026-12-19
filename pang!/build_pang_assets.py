@@ -109,126 +109,139 @@ def make_unshifted_2byte(art_lines, palette_bit=0x80):
 
 
 # ===================================================================
-# BUSTER PLAYER SPRITES (14x20 px -> 3 bytes/line x 20 lines x 7 shifts)
-# Color convention (Group 1 = $80): Even X = Blue, Odd X = Orange, Adjacent = White
+# BUSTER PLAYER SPRITES (14x20 px -> 2 bytes/line unshifted, 3 bytes shifted)
+# Color convention (Group 1 = $80, even player_x):
+#   Even X (0,2,4,6,8,10,12) = BLUE
+#   Odd  X (1,3,5,7,9,11,13) = ORANGE
+#   Adjacent 1,1             = BRIGHT WHITE
+#   0                        = BLACK (outline halo added dynamically by blitter!)
 # ===================================================================
 
 ART_PLAYER_R0 = [
-    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],  # 0: Cap dome (Orange)
-    [0,0,1,1,0,1,0,1,0,1,1,0,0,0],  # 1: Cap body
-    [0,0,0,1,0,1,0,1,0,1,1,1,0,0],  # 2: Cap visor pointing RIGHT
-    [0,0,1,0,0,1,1,1,1,0,0,1,0,0],  # 3: Hair & forehead (White)
-    [0,0,0,1,1,0,1,0,1,1,1,0,0,0],  # 4: Eye & cheek looking RIGHT
-    [0,0,0,0,1,1,1,1,1,1,0,0,0,0],  # 5: Jaw & smile
-    [0,0,0,0,1,1,1,1,0,0,0,0,0,0],  # 6: Neck
-    [0,0,1,0,0,1,0,1,0,0,1,0,0,0],  # 7: Collar & Blue suspenders
-    [0,1,1,0,0,1,0,1,0,0,1,1,0,0],  # 8: Chest & sleeves
-    [1,0,1,0,0,1,0,1,0,0,1,0,1,0],  # 9: Torso & arms
-    [0,0,1,0,1,1,1,1,0,1,0,0,0,0],  # 10: Belt / waist
-    [0,0,1,0,1,0,0,1,0,1,0,0,0,0],  # 11: Blue dungarees
-    [0,0,1,0,1,1,0,1,1,0,1,0,0,0],  # 12: Shorts pelvic
-    [0,0,1,0,1,0,0,0,1,0,1,0,0,0],  # 13: Shorts legs
-    [0,0,1,0,1,0,0,0,1,0,1,0,0,0],  # 14: Cuffs
-    [0,0,0,1,0,0,0,0,0,1,0,0,0,0],  # 15: Knees
-    [0,0,0,1,1,0,0,0,1,1,0,0,0,0],  # 16: White socks
-    [0,0,1,1,0,0,0,0,0,1,1,1,0,0],  # 17: Boots facing RIGHT
-    [0,0,1,1,1,0,0,0,0,1,1,1,1,0],  # 18: Feet
-    [0,0,1,0,1,0,0,0,0,1,0,1,0,0],  # 19: Boot soles
+    # 0 1 2 3 4 5 6 7 8 9 0 1 2 3
+    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],  # 0: Orange cap crown
+    [0,0,0,1,0,1,1,1,0,1,0,0,0,0],  # 1: Cap with white front emblem
+    [0,0,0,1,0,1,0,1,0,1,0,1,0,1],  # 2: Cap + long orange visor RIGHT
+    [0,0,0,1,1,1,1,1,1,1,1,0,0,0],  # 3: Forehead (bright white)
+    [0,0,1,0,1,1,1,1,0,1,1,0,0,0],  # 4: Hair(blue) + face + dark eye(col 8) looking RIGHT
+    [0,0,0,1,1,1,1,1,0,1,1,0,0,0],  # 5: Cheek + eye bottom + nose
+    [0,0,0,0,1,1,1,1,1,1,0,0,0,0],  # 6: Chin & smile
+    [0,0,0,1,0,1,1,1,0,1,0,0,0,0],  # 7: Orange shirt collar + white neck
+    [0,1,0,1,1,0,1,0,1,0,1,0,0,0],  # 8: Orange sleeves + Blue overalls straps
+    [0,1,0,1,1,0,1,0,1,1,0,1,0,0],  # 9: Torso + white chest highlight + arm
+    [0,0,1,0,1,0,1,0,1,0,1,0,1,0],  # 10: Blue dungarees waist + orange hand
+    [0,0,1,0,1,1,1,1,1,0,1,0,0,0],  # 11: White belt buckle on blue dungarees
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 12: Solid Blue dungarees hips
+    [0,0,1,0,1,0,0,0,1,0,1,0,0,0],  # 13: Blue shorts legs
+    [0,0,1,0,1,0,0,0,1,0,1,0,0,0],  # 14: Shorts cuffs
+    [0,0,0,1,1,0,0,0,0,1,1,0,0,0],  # 15: White knees/socks
+    [0,0,0,1,1,0,0,0,0,1,1,0,0,0],  # 16: White socks
+    [0,0,0,1,0,1,0,0,0,1,0,1,0,0],  # 17: Orange boots upper
+    [0,0,0,1,1,1,0,0,0,1,1,1,1,0],  # 18: Sturdy white-trimmed boots RIGHT
+    [0,0,0,1,0,1,0,0,0,1,0,1,0,1],  # 19: Orange boot soles pointing RIGHT
 ]
 
 ART_PLAYER_R1 = [
-    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],  # 0: Cap dome
-    [0,0,1,1,0,1,0,1,0,1,1,0,0,0],  # 1: Cap body
-    [0,0,0,1,0,1,0,1,0,1,1,1,0,0],  # 2: Cap visor pointing RIGHT
-    [0,0,1,0,0,1,1,1,1,0,0,1,0,0],  # 3: Forehead
-    [0,0,0,1,1,0,1,0,1,1,1,0,0,0],  # 4: Looking right
-    [0,0,0,0,1,1,1,1,1,1,0,0,0,0],  # 5: Chin
-    [0,0,0,0,1,1,1,1,0,0,0,0,0,0],  # 6: Neck
-    [0,0,1,0,0,1,0,1,0,0,1,0,0,0],  # 7: Shoulders
-    [0,1,1,0,0,1,0,1,0,0,0,1,1,0],  # 8: Swinging arms
-    [1,0,1,0,0,1,0,1,0,0,1,0,1,0],  # 9: Torso
-    [0,0,1,0,1,1,1,1,0,1,0,0,0,0],  # 10: Waist
-    [0,0,1,0,1,1,0,1,1,0,0,0,0,0],  # 11: Stride hips
-    [0,1,0,1,0,0,0,0,1,0,1,0,0,0],  # 12: Spread cuffs
-    [0,1,0,1,0,0,0,0,0,1,0,1,0,0],  # 13: Spread shorts
-    [0,0,1,0,0,0,0,0,0,0,1,0,0,0],  # 14: Knees
-    [0,1,1,0,0,0,0,0,0,1,1,0,0,0],  # 15: Socks
-    [0,1,1,1,0,0,0,0,0,0,1,1,0,0],  # 16: Stride boots
-    [0,0,1,1,0,0,0,0,0,0,1,1,1,0],  # 17: Right toe forward
-    [0,1,1,0,0,0,0,0,0,0,1,1,1,1],  # 18: Feet
-    [0,1,0,1,0,0,0,0,0,0,1,0,1,0],  # 19: Soles
+    # Energetic running stride RIGHT
+    # 0 1 2 3 4 5 6 7 8 9 0 1 2 3
+    [0,0,0,0,0,0,0,0,0,0,0,0,0,0],  # 0: 1px bob down for lively run bounce!
+    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],  # 1: Cap crown
+    [0,0,0,1,0,1,1,1,0,1,0,0,0,0],  # 2: Cap emblem
+    [0,0,0,1,0,1,0,1,0,1,0,1,0,1],  # 3: Cap visor RIGHT
+    [0,0,0,1,1,1,1,1,1,1,1,0,0,0],  # 4: Forehead
+    [0,0,1,0,1,1,1,1,0,1,1,0,0,0],  # 5: Face + dark eye RIGHT
+    [0,0,0,0,1,1,1,1,1,1,0,0,0,0],  # 6: Chin
+    [0,0,0,1,0,1,1,1,0,1,0,0,0,0],  # 7: Collar
+    [0,1,0,1,1,0,1,0,1,0,1,0,1,0],  # 8: Pumping arms (orange) + straps
+    [1,0,1,0,1,0,1,0,1,1,0,1,0,1],  # 9: Swinging arms wide
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 10: Blue dungarees
+    [0,0,1,0,1,1,1,1,1,0,0,0,0,0],  # 11: Belt
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 12: Wide stride hips
+    [0,1,0,1,0,0,0,0,1,0,1,0,0,0],  # 13: Stride legs spread
+    [0,1,0,1,0,0,0,0,0,1,0,1,0,0],  # 14: Stride knees
+    [0,1,1,0,0,0,0,0,0,0,1,1,0,0],  # 15: White socks
+    [0,1,0,1,0,0,0,0,0,0,1,0,1,0],  # 16: Rear foot kicked back, front forward
+    [0,1,1,1,0,0,0,0,0,0,1,1,1,0],  # 17: Boots
+    [0,0,1,1,0,0,0,0,0,0,1,1,1,1],  # 18: Soles
+    [0,0,0,0,0,0,0,0,0,0,1,0,1,0],  # 19: Front boot tread
 ]
 
 ART_PLAYER_L0 = mirror_hgr_14(ART_PLAYER_R0)
 ART_PLAYER_L1 = mirror_hgr_14(ART_PLAYER_R1)
 
 ART_PLAYER_SHOOT = [
-    [0,0,0,0,0,0,1,1,0,0,0,0,0,0],  # 0: Muzzle tip
-    [0,0,0,0,0,0,1,1,0,0,0,0,0,0],  # 1: Barrel
-    [0,0,0,0,0,1,1,1,1,0,0,0,0,0],  # 2: Gun body
-    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],  # 3: Cap
-    [0,0,1,1,0,1,0,1,0,1,1,0,0,0],  # 4: Cap brim
-    [0,0,0,1,1,0,0,0,1,1,0,0,0,0],  # 5: Face looking up
-    [0,0,0,0,1,1,0,1,1,0,0,0,0,0],  # 6: Chin
-    [0,0,1,1,0,1,1,1,1,0,1,1,0,0],  # 7: Raised hands holding gun
-    [0,1,0,1,0,0,1,1,0,0,1,0,1,0],  # 8: Arms
-    [0,0,1,0,0,1,0,1,0,0,1,0,0,0],  # 9: Chest
-    [0,0,1,0,0,1,0,1,0,0,1,0,0,0],  # 10: Torso
-    [0,0,1,0,1,1,1,1,0,1,0,0,0,0],  # 11: Waist
-    [0,0,1,0,1,1,0,1,1,0,1,0,0,0],  # 12: Shorts
-    [0,1,0,1,0,0,0,0,1,0,1,0,0,0],  # 13: Braced stance
-    [0,1,0,1,0,0,0,0,0,1,0,1,0,0],  # 14: Legs
-    [0,0,1,0,0,0,0,0,0,0,1,0,0,0],  # 15: Bare knees
-    [0,1,1,0,0,0,0,0,0,1,1,0,0,0],  # 16: Socks
-    [0,1,1,1,0,0,0,0,0,1,1,1,0,0],  # 17: Boots
-    [1,1,1,1,0,0,0,0,0,1,1,1,1,0],  # 18: Planted soles
-    [1,0,1,0,0,0,0,0,0,0,1,0,1,0],  # 19: Treads
+    # Heroic upward harpoon-firing stance with raised launcher & muzzle glow!
+    # 0 1 2 3 4 5 6 7 8 9 0 1 2 3
+    [0,0,0,0,0,1,1,1,1,0,0,0,0,0],  # 0: Bright muzzle flash / launcher tip
+    [0,0,0,0,0,0,1,1,0,0,0,0,0,0],  # 1: Harpoon barrel
+    [0,0,0,0,0,1,1,1,1,0,0,0,0,0],  # 2: Launcher frame
+    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],  # 3: Orange cap
+    [0,0,0,1,0,1,1,1,0,1,0,0,0,0],  # 4: Cap brim
+    [0,0,0,1,1,0,1,1,0,1,1,0,0,0],  # 5: Face looking UP (2 eyes)
+    [0,0,0,0,1,1,1,1,1,1,0,0,0,0],  # 6: Chin
+    [0,1,0,1,1,1,1,1,1,1,1,0,1,0],  # 7: Both hands raised gripping launcher!
+    [0,1,0,1,0,0,1,1,0,0,1,0,1,0],  # 8: Raised orange sleeves
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 9: Blue overalls chest
+    [0,0,1,0,1,1,1,1,1,0,1,0,0,0],  # 10: White belt
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 11: Dungarees hips
+    [0,0,1,0,1,0,0,0,1,0,1,0,0,0],  # 12: Wide braced legs
+    [0,1,0,1,0,0,0,0,0,1,0,1,0,0],  # 13: Braced stance
+    [0,1,0,1,0,0,0,0,0,1,0,1,0,0],  # 14: Shorts cuffs
+    [0,1,1,0,0,0,0,0,0,0,1,1,0,0],  # 15: Socks
+    [0,1,1,0,0,0,0,0,0,0,1,1,0,0],  # 16: Socks
+    [0,1,0,1,0,0,0,0,0,1,0,1,0,0],  # 17: Boots
+    [1,1,1,1,0,0,0,0,0,1,1,1,1,0],  # 18: Planted boots
+    [0,1,0,1,0,0,0,0,0,1,0,1,0,0],  # 19: Treads
 ]
 
 ART_PLAYER_HIT = [
-    [0,1,0,0,0,1,1,0,0,0,0,1,0,0],  # 0: Stars
-    [0,0,1,1,0,1,0,1,0,1,1,0,0,0],  # 1: Cap
-    [0,0,0,1,0,1,0,1,1,1,0,0,0,0],  # 2: Brim
-    [0,1,0,0,1,1,1,1,1,0,0,1,0,0],  # 3: Hair
-    [0,0,1,0,1,0,0,0,1,0,1,0,0,0],  # 4: X eyes
-    [0,0,0,1,0,0,0,0,0,1,0,0,0,0],  # 5: Nose
-    [0,0,0,1,1,0,0,0,1,1,0,0,0,0],  # 6: Surprised mouth
-    [0,0,0,0,1,0,0,0,1,0,0,0,0,0],  # 7: Jaw
-    [1,1,0,0,1,1,1,1,1,0,0,1,1,0],  # 8: Flailing arms
-    [1,0,1,0,0,1,0,1,0,0,1,0,1,0],  # 9: Torso
-    [0,0,1,1,0,1,0,1,0,1,1,0,0,0],  # 10: Shirt
-    [0,0,1,0,1,1,1,1,0,1,0,0,0,0],  # 11: Belt
-    [0,0,1,0,1,1,0,1,1,0,1,0,0,0],  # 12: Shorts
-    [0,1,1,0,0,0,0,0,0,0,1,1,0,0],  # 13: Kicked legs
-    [1,1,0,0,0,0,0,0,0,0,0,1,1,0],  # 14: Legs out
-    [1,0,1,0,0,0,0,0,0,0,1,0,1,0],  # 15: Knees
-    [0,1,1,0,0,0,0,0,0,0,1,1,0,0],  # 16: Socks
-    [1,1,1,0,0,0,0,0,0,0,1,1,1,0],  # 17: Boots
-    [1,0,1,0,0,0,0,0,0,0,1,0,1,0],  # 18: Soles
-    [0,1,1,0,1,1,0,0,1,1,0,1,1,0],  # 19: Dust
+    # Dramatic arcade hit pose with spinning stars & shocked face
+    # 0 1 2 3 4 5 6 7 8 9 0 1 2 3
+    [0,1,1,0,0,0,1,1,0,0,0,1,1,0],  # 0: Impact stars!
+    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],  # 1: Cap popped up
+    [0,0,0,1,0,1,1,1,0,1,0,0,0,0],  # 2: Cap brim
+    [0,0,0,1,1,1,1,1,1,1,0,0,0,0],  # 3: Forehead
+    [0,0,0,1,0,1,1,1,0,1,0,0,0,0],  # 4: Wide shocked eyes
+    [0,0,0,1,1,0,0,0,1,1,0,0,0,0],  # 5: Open "O" surprised mouth
+    [0,0,0,0,1,1,1,1,1,0,0,0,0,0],  # 6: Chin
+    [1,1,0,0,1,0,1,0,1,0,0,1,1,0],  # 7: Flailing hands up!
+    [0,1,0,1,0,1,0,1,0,1,0,1,0,0],  # 8: Arms flung out
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 9: Overalls
+    [0,0,1,0,1,1,1,1,1,0,1,0,0,0],  # 10: Belt
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 11: Hips
+    [0,1,0,1,0,0,0,0,0,1,0,1,0,0],  # 12: Legs kicked out
+    [1,0,1,0,0,0,0,0,0,0,1,0,1,0],  # 13: Feet flying
+    [1,1,0,0,0,0,0,0,0,0,0,1,1,0],  # 14: Socks
+    [1,1,1,0,0,0,0,0,0,0,1,1,1,0],  # 15: Boots in air
+    [0,1,0,1,0,0,0,0,0,1,0,1,0,0],  # 16: Soles
+    [0,0,0,0,0,0,0,0,0,0,0,0,0,0],  # 17: Air gap
+    [0,1,1,0,0,1,1,1,0,0,1,1,0,0],  # 18: Impact dust cloud
+    [0,0,0,1,1,0,0,0,1,1,0,0,0,0],  # 19: Dust
 ]
 
 ART_PLAYER_CLIMB1 = [
-    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],
-    [0,0,1,1,0,1,0,1,0,1,1,0,0,0],
-    [0,0,1,1,0,1,0,1,0,1,1,0,0,0],
-    [0,0,0,1,1,1,1,1,1,1,0,0,0,0],
-    [0,0,0,0,1,0,1,0,1,0,0,0,0,0],
-    [0,1,1,0,1,0,1,0,1,0,0,0,0,0],
-    [0,1,0,0,1,0,0,0,1,0,0,1,1,0],
-    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],
-    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],
-    [0,0,0,0,1,1,0,1,1,0,0,0,0,0],
-    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],
-    [0,0,1,1,1,1,1,1,1,1,1,0,0,0],
-    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],
-    [0,0,1,1,0,0,0,0,0,1,1,0,0,0],
-    [0,0,1,0,0,0,0,0,0,0,1,0,0,0],
-    [0,1,1,0,0,0,0,0,0,1,0,0,0,0],
-    [1,1,1,0,0,0,0,0,0,1,1,0,0,0],
-    [1,0,1,0,0,0,0,0,0,1,1,1,0,0],
-    [0,0,0,0,0,0,0,0,1,1,1,1,0,0],
-    [0,0,0,0,0,0,0,0,1,0,1,0,0,0],
+    # Back-view climbing ladder: left hand high, right foot high!
+    # 0 1 2 3 4 5 6 7 8 9 0 1 2 3
+    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],  # 0: Orange cap (back view)
+    [0,0,0,1,0,1,0,1,0,1,0,0,0,0],  # 1: Cap body
+    [0,1,1,0,1,0,1,0,1,0,0,0,0,0],  # 2: Left hand grabbing high rung!
+    [0,1,0,1,1,1,1,1,1,1,0,0,0,0],  # 3: Back of head / collar
+    [0,1,0,1,0,1,0,1,0,1,0,0,0,0],  # 4: Left arm up + orange shoulders
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 5: Blue overalls back + straps
+    [0,0,1,0,1,1,1,1,1,0,1,1,0,0],  # 6: White backpack strap + right hand mid
+    [0,0,1,0,1,0,1,0,1,0,1,0,1,0],  # 7: Torso + right hand on rung
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 8: Blue dungarees
+    [0,0,1,0,1,1,1,1,1,0,1,0,0,0],  # 9: Belt
+    [0,0,1,0,1,0,1,0,1,0,1,0,0,0],  # 10: Hips
+    [0,0,1,0,1,0,0,0,1,0,1,0,0,0],  # 11: Legs
+    [0,0,1,0,1,0,0,0,0,1,1,0,0,0],  # 12: Right knee bent UP
+    [0,0,1,0,1,0,0,0,0,1,0,1,0,0],  # 13: Right boot on higher rung
+    [0,0,0,1,1,0,0,0,0,1,1,1,0,0],  # 14: Left sock + right sole
+    [0,0,0,1,1,0,0,0,0,0,0,0,0,0],  # 15: Left lower leg
+    [0,0,0,1,0,1,0,0,0,0,0,0,0,0],  # 16: Left boot
+    [0,0,1,1,1,1,0,0,0,0,0,0,0,0],  # 17: Left boot on lower rung
+    [0,0,0,1,0,1,0,0,0,0,0,0,0,0],  # 18: Sole
+    [0,0,0,0,0,0,0,0,0,0,0,0,0,0],  # 19:
 ]
 
 ART_PLAYER_CLIMB2 = mirror_hgr_14(ART_PLAYER_CLIMB1)
@@ -268,20 +281,35 @@ ART_VULCAN_SHOT = [
     ".......",
 ]
 
-# 14x12 Pop Splash (unshifted 2-byte)
+# 14x12 Pop Splash Frame 1 (tight radiant burst) & Frame 2 (expanded sparkles)
 ART_POP_SPLASH = [
-    "..#....#....#.",
-    "...#..###..#..",
-    ".#..#######..#",
-    "..###.....###.",
-    "###.........##",
-    "##...........#",
-    "###.........##",
-    "..###.....###.",
-    ".#..#######..#",
-    "...#..###..#..",
-    "..#....#....#.",
+    "......##......",
+    "...#..##..#...",
+    "....######....",
+    "..###.##.###..",
+    ".####....####.",
+    "###........###",
+    "###........###",
+    ".####....####.",
+    "..###.##.###..",
+    "....######....",
+    "...#..##..#...",
+    "......##......",
+]
+
+ART_POP_SPLASH2 = [
+    ".##...##...##.",
+    "##..........##",
     "..............",
+    "..##......##..",
+    "..............",
+    "##..........##",
+    "##..........##",
+    "..............",
+    "..##......##..",
+    "..............",
+    "##..........##",
+    ".##...##...##.",
 ]
 
 # 14x12 Power-Up & Bonus Item Icons (unshifted 2-byte aligned sprites)
@@ -403,30 +431,32 @@ ITEM_ART = {
 
 def make_bubble_art(w, h):
     """
-    Generates an elliptical Apple II HGR bubble (width w, height h) whose
+    Generates a glossy 3D elliptical Apple II HGR bubble (width w, height h) whose
     interior uses odd-column bits `(x % 2) == 1` so:
       - At even X with bit7=1 -> Pure ORANGE
       - At odd  X with bit7=1 -> Pure BLUE
       - At even X with bit7=0 -> Pure GREEN
-    while the crisp outer rim and top-left specular highlight use solid `11` WHITE!
+    with a crisp specular crescent shine in the top-left (NO eyeball dark halo!)
+    and a clean glossy outer contour.
     """
     if w == 7 and h == 7:
         return [
             "..###..",
             ".#####.",
-            "###.###",
-            "#.#.#.#",
             "###.#.#",
+            "#.#.#.#",
+            "#.#.#.#",
             ".#####.",
             "..###..",
         ]
 
     rx = w / 2.0
     ry = h / 2.0
-    hl_x = w * 0.30
-    hl_y = h * 0.28
-    hl_r = max(1.0, min(w, h) * 0.14)
-    halo_r = hl_r + 1.15
+    # Curved crescent specular highlight near upper-left
+    hl_x = w * 0.31
+    hl_y = h * 0.27
+    hl_rx = max(1.3, w * 0.14)
+    hl_ry = max(1.1, h * 0.13)
 
     lines = []
     for y in range(h):
@@ -435,14 +465,21 @@ def make_bubble_art(w, h):
         for x in range(w):
             dx = (x - rx + 0.5) / rx
             dist = math.sqrt(dx * dx + dy * dy)
-            if dist <= 1.02:
-                hl_d = math.sqrt((x + 0.5 - hl_x) ** 2 + (y + 0.5 - hl_y) ** 2)
-                if dist >= 0.87:
-                    row += "#"  # White/bright thin crisp rim
-                elif hl_d <= hl_r:
-                    row += "#"  # Specular reflection
-                elif hl_d <= halo_r:
-                    row += "."  # Dark halo around reflection
+            if dist <= 1.01:
+                hdx = (x + 0.5 - hl_x) / hl_rx
+                hdy = (y + 0.5 - hl_y) / hl_ry
+                # Glossy curved crescent highlight (white adjacent pixels)
+                if (hdx * hdx + hdy * hdy) <= 1.0 and not (dx > -0.18 and dy > -0.18):
+                    row += "#"
+                # Subtle secondary tiny dot reflection
+                elif w >= 20 and abs(x - w * 0.21) < 0.9 and abs(y - h * 0.43) < 0.9:
+                    row += "#"
+                # Thin crisp rim (brighter top-left, subtle colored bottom-right)
+                elif dist >= 0.89:
+                    if dx + dy < 0.35:
+                        row += "#"
+                    else:
+                        row += "#" if (x % 2 == 1) else "."
                 else:
                     row += "#" if (x % 2 == 1) else "."
             else:
@@ -658,11 +695,13 @@ STAGES = [
 #   LM_RECT  = 2: .byte 2, y1, y2, x1_px, x2_px, mat
 #   LM_CONE  = 3: .byte 3, y1, y2, x1_px, x2_px, step_mode, mat
 #     step_mode: 0=45d (+-1/line), 1=63d (+-1/2 lines), 2=26d (+-2/line), 3=76d (+-1/4 lines)
+#   LM_DISC  = 4: .byte 4, cy, cx_px, radius (4..16), mat   (round sun, moon, clouds, domes!)
 #   LM_END   = $FF
 # ===================================================================
 LM_HLINE = 1
 LM_RECT = 2
 LM_CONE = 3
+LM_DISC = 4
 LM_END = 255
 
 # Materials (indices into lm_mat_even / lm_mat_odd / lm_mat_mode in pang.asm)
@@ -678,18 +717,24 @@ M_VIOLET_SHADE = 8
 M_ARCH_CUT = 9
 
 LANDMARKS = [
-    # 0: MT. FUJI (Snow cone, rising sun, sky cloud, Torii gate, green horizon)
-    [(LM_HLINE, 26, 20, 56, M_WHITE_SHADE),
-     (LM_RECT, 20, 32, 194, 210, M_ORANGE),
-     (LM_CONE, 34, 128, 120, 132, 0, M_BLUE_SHADE),
-     (LM_CONE, 34, 58, 120, 132, 0, M_WHITE),
-     (LM_RECT, 96, 128, 30, 35, M_ORANGE),
-     (LM_RECT, 96, 128, 56, 61, M_ORANGE),
-     (LM_HLINE, 92, 18, 72, M_ORANGE),
-     (LM_HLINE, 102, 24, 66, M_GOLD_SHADE),
-     (LM_RECT, 128, 133, 0, 251, M_GREEN_SHADE)],
-    # 1: MT. KEIRIN (Moon, steep limestone karst peaks, golden Pagoda, river bank)
-    [(LM_RECT, 18, 28, 26, 38, M_WHITE),
+    # 0: MT. FUJI (Round rising sun, fluffy clouds, majestic snow cone, Torii gate, lake & horizon)
+    [(LM_DISC, 24, 34, 7, M_WHITE_SHADE),
+     (LM_DISC, 22, 46, 9, M_WHITE_SHADE),
+     (LM_DISC, 25, 58, 6, M_WHITE_SHADE),
+     (LM_DISC, 28, 206, 11, M_ORANGE),
+     (LM_CONE, 34, 126, 118, 134, 0, M_BLUE_SHADE),
+     (LM_CONE, 34, 58, 118, 134, 0, M_WHITE),
+     (LM_RECT, 96, 126, 28, 33, M_ORANGE),
+     (LM_RECT, 96, 126, 56, 61, M_ORANGE),
+     (LM_HLINE, 91, 16, 74, M_ORANGE),
+     (LM_HLINE, 93, 20, 70, M_ORANGE),
+     (LM_HLINE, 101, 24, 66, M_GOLD_SHADE),
+     (LM_RECT, 126, 131, 0, 251, M_GREEN_SHADE),
+     (LM_RECT, 131, 136, 0, 251, M_BLUE_SHADE)],
+    # 1: MT. KEIRIN (Round full moon, karst peaks, tiered Pagoda, jade river)
+    [(LM_DISC, 24, 34, 9, M_WHITE),
+     (LM_DISC, 22, 164, 6, M_WHITE_SHADE),
+     (LM_DISC, 24, 174, 5, M_WHITE_SHADE),
      (LM_CONE, 42, 126, 36, 44, 1, M_BLUE_SHADE),
      (LM_CONE, 24, 126, 118, 134, 1, M_BLUE_SHADE),
      (LM_CONE, 46, 126, 198, 208, 1, M_GREEN_SHADE),
@@ -699,8 +744,9 @@ LANDMARKS = [
      (LM_CONE, 72, 80, 180, 194, 2, M_ORANGE),
      (LM_RECT, 62, 72, 186, 188, M_WHITE),
      (LM_RECT, 126, 132, 0, 251, M_GREEN_SHADE)],
-    # 2: EMERALD TEMPLE (Thai Wat gold/emerald spires + sanctuary portal)
-    [(LM_CONE, 18, 86, 122, 130, 3, M_GOLD_SHADE),
+    # 2: EMERALD TEMPLE (Thai Wat gold/emerald spires + round sun + sanctuary portal)
+    [(LM_DISC, 22, 212, 8, M_GOLD_SHADE),
+     (LM_CONE, 18, 86, 122, 130, 3, M_GOLD_SHADE),
      (LM_CONE, 44, 94, 62, 70, 3, M_GREEN_SHADE),
      (LM_CONE, 44, 94, 182, 190, 3, M_GREEN_SHADE),
      (LM_CONE, 76, 88, 100, 152, 2, M_GOLD_SHADE),
@@ -708,7 +754,9 @@ LANDMARKS = [
      (LM_RECT, 108, 130, 114, 138, M_ARCH_CUT),
      (LM_RECT, 130, 134, 0, 251, M_GREEN)],
     # 3: ANGKOR WAT (5 Khmer lotus towers + colonnaded sandstone gallery)
-    [(LM_CONE, 26, 76, 122, 130, 3, M_VIOLET_SHADE),
+    [(LM_DISC, 24, 34, 7, M_WHITE_SHADE),
+     (LM_DISC, 24, 46, 6, M_WHITE_SHADE),
+     (LM_CONE, 26, 76, 122, 130, 3, M_VIOLET_SHADE),
      (LM_CONE, 42, 82, 82, 90, 3, M_VIOLET_SHADE),
      (LM_CONE, 42, 82, 162, 170, 3, M_VIOLET_SHADE),
      (LM_CONE, 54, 86, 46, 54, 3, M_GOLD_SHADE),
@@ -718,49 +766,50 @@ LANDMARKS = [
      (LM_RECT, 104, 126, 72, 92, M_ARCH_CUT),
      (LM_RECT, 104, 126, 160, 180, M_ARCH_CUT),
      (LM_RECT, 130, 134, 0, 251, M_GREEN_SHADE)],
-    # 4: AUSTRALIA (Uluru desert monolith + Sydney Opera white shell sails)
-    [(LM_CONE, 80, 130, 32, 96, 1, M_GOLD_SHADE),
+    # 4: AUSTRALIA (Desert sun + Uluru monolith + Sydney Opera white shell sails)
+    [(LM_DISC, 26, 54, 10, M_ORANGE),
+     (LM_CONE, 80, 130, 32, 96, 1, M_GOLD_SHADE),
      (LM_HLINE, 80, 32, 96, M_ORANGE),
      (LM_CONE, 58, 122, 146, 152, 1, M_WHITE_SHADE),
      (LM_CONE, 68, 122, 180, 186, 1, M_WHITE_SHADE),
      (LM_CONE, 82, 122, 212, 218, 1, M_WHITE),
      (LM_RECT, 120, 128, 122, 240, M_BLUE_SHADE),
      (LM_RECT, 128, 134, 0, 251, M_BLUE)],
-    # 5: TAJ MAHAL (White marble onion dome + 4 minarets + iwan arch)
+    # 5: TAJ MAHAL (Round white marble dome + 4 minarets + iwan arch + reflection pool)
     [(LM_RECT, 52, 126, 26, 33, M_WHITE_SHADE),
      (LM_RECT, 64, 126, 52, 58, M_WHITE_SHADE),
      (LM_RECT, 64, 126, 194, 200, M_WHITE_SHADE),
      (LM_RECT, 52, 126, 219, 226, M_WHITE_SHADE),
-     (LM_RECT, 26, 36, 124, 128, M_GOLD_SHADE),
-     (LM_CONE, 36, 52, 118, 134, 2, M_WHITE_SHADE),
-     (LM_RECT, 52, 74, 86, 166, M_WHITE_SHADE),
-     (LM_RECT, 74, 126, 66, 186, M_WHITE_SHADE),
+     (LM_RECT, 24, 34, 124, 128, M_GOLD_SHADE),
+     (LM_DISC, 54, 126, 15, M_WHITE_SHADE),
+     (LM_RECT, 66, 126, 66, 186, M_WHITE_SHADE),
      (LM_RECT, 90, 126, 108, 144, M_ARCH_CUT),
      (LM_RECT, 126, 133, 18, 234, M_BLUE_SHADE)],
-    # 6: LENINGRAD (St. Basil colorful onion domes & Red Square)
+    # 6: LENINGRAD (St. Basil colorful round onion domes & Red Square)
     [(LM_CONE, 22, 70, 122, 130, 3, M_GOLD_SHADE),
-     (LM_CONE, 42, 58, 66, 74, 2, M_BLUE_SHADE),
-     (LM_RECT, 58, 72, 46, 94, M_BLUE_SHADE),
-     (LM_CONE, 42, 58, 178, 186, 2, M_GREEN_SHADE),
-     (LM_RECT, 58, 72, 158, 206, M_GREEN_SHADE),
-     (LM_RECT, 70, 130, 42, 210, M_GOLD_SHADE),
+     (LM_DISC, 54, 70, 12, M_BLUE_SHADE),
+     (LM_DISC, 54, 182, 12, M_GREEN_SHADE),
+     (LM_RECT, 64, 130, 42, 210, M_GOLD_SHADE),
      (LM_HLINE, 70, 40, 212, M_WHITE),
      (LM_RECT, 102, 130, 114, 138, M_ARCH_CUT),
      (LM_RECT, 130, 134, 0, 251, M_VIOLET_SHADE)],
-    # 7: PARIS (Eiffel Tower lattice, 2 observation decks, base arch & clouds)
-    [(LM_HLINE, 22, 16, 48, M_WHITE_SHADE),
-     (LM_HLINE, 28, 196, 232, M_WHITE_SHADE),
-     (LM_RECT, 16, 34, 123, 129, M_GOLD_SHADE),
+    # 7: PARIS (Fluffy clouds, Eiffel Tower lattice with cutout windows, decks & base arch)
+    [(LM_DISC, 24, 28, 7, M_WHITE_SHADE),
+     (LM_DISC, 22, 40, 8, M_WHITE_SHADE),
+     (LM_DISC, 28, 208, 7, M_WHITE_SHADE),
+     (LM_DISC, 26, 220, 8, M_WHITE_SHADE),
+     (LM_RECT, 14, 34, 124, 128, M_GOLD_SHADE),
      (LM_CONE, 34, 80, 118, 134, 1, M_GOLD_SHADE),
      (LM_CONE, 80, 132, 95, 157, 0, M_GOLD_SHADE),
+     (LM_RECT, 84, 104, 114, 138, M_ARCH_CUT),
      (LM_HLINE, 80, 90, 162, M_ORANGE),
      (LM_HLINE, 108, 62, 190, M_ORANGE),
      (LM_CONE, 112, 132, 108, 144, 0, M_ARCH_CUT),
      (LM_RECT, 132, 136, 0, 251, M_GREEN_SHADE)],
-    # 8: LONDON (Big Ben clock tower + Tower Bridge & River Thames)
+    # 8: LONDON (Big Ben round clock face + Tower Bridge & River Thames)
     [(LM_CONE, 22, 48, 58, 64, 3, M_GREEN_SHADE),
      (LM_RECT, 48, 130, 44, 78, M_GOLD_SHADE),
-     (LM_RECT, 54, 68, 50, 72, M_WHITE),
+     (LM_DISC, 60, 61, 8, M_WHITE),
      (LM_CONE, 40, 56, 134, 140, 1, M_BLUE_SHADE),
      (LM_RECT, 56, 130, 126, 148, M_VIOLET_SHADE),
      (LM_CONE, 40, 56, 206, 212, 1, M_BLUE_SHADE),
@@ -768,39 +817,42 @@ LANDMARKS = [
      (LM_HLINE, 68, 148, 198, M_BLUE),
      (LM_HLINE, 104, 102, 242, M_BLUE),
      (LM_RECT, 130, 134, 0, 251, M_BLUE_SHADE)],
-    # 9: BARCELONA (Sagrada Familia 4 sculpted Gaudí towers)
-    [(LM_CONE, 30, 82, 56, 62, 3, M_GOLD_SHADE),
+    # 9: BARCELONA (Sagrada Familia 4 sculpted Gaudí towers + sun)
+    [(LM_DISC, 22, 214, 8, M_ORANGE),
+     (LM_CONE, 30, 82, 56, 62, 3, M_GOLD_SHADE),
      (LM_CONE, 20, 82, 96, 102, 3, M_GOLD_SHADE),
      (LM_CONE, 20, 82, 150, 156, 3, M_GOLD_SHADE),
      (LM_CONE, 30, 82, 190, 196, 3, M_GOLD_SHADE),
      (LM_RECT, 82, 130, 40, 212, M_VIOLET_SHADE),
      (LM_RECT, 98, 130, 114, 138, M_ARCH_CUT),
      (LM_RECT, 130, 134, 0, 251, M_GREEN_SHADE)],
-    # 10: ATHENS (Parthenon pediment, entablature & Doric columns)
-    [(LM_CONE, 118, 132, 36, 216, 2, M_VIOLET_SHADE),
+    # 10: ATHENS (Parthenon pediment, entablature & Doric columns + sun)
+    [(LM_DISC, 24, 34, 8, M_ORANGE),
+     (LM_CONE, 118, 132, 36, 216, 2, M_VIOLET_SHADE),
      (LM_CONE, 32, 54, 120, 132, 2, M_WHITE_SHADE),
      (LM_RECT, 54, 62, 72, 180, M_GOLD_SHADE),
      (LM_RECT, 62, 118, 78, 88, M_WHITE_SHADE),
      (LM_RECT, 62, 118, 104, 114, M_WHITE_SHADE),
      (LM_RECT, 62, 118, 138, 148, M_WHITE_SHADE),
      (LM_RECT, 62, 118, 164, 174, M_WHITE_SHADE)],
-    # 11: EGYPT (Great Pyramids of Giza & Desert Sun)
-    [(LM_RECT, 20, 32, 42, 56, M_WHITE),
-     (LM_HLINE, 26, 34, 64, M_ORANGE),
+    # 11: EGYPT (Great Pyramids of Giza & Round Desert Sun)
+    [(LM_DISC, 28, 48, 11, M_ORANGE),
      (LM_CONE, 40, 130, 92, 98, 0, M_GOLD_SHADE),
      (LM_CONE, 54, 130, 192, 198, 0, M_VIOLET_SHADE),
      (LM_RECT, 112, 130, 88, 102, M_ARCH_CUT),
      (LM_RECT, 130, 135, 0, 251, M_ORANGE)],
-    # 12: KENYA (Kilimanjaro snow cap & African Acacia trees)
-    [(LM_CONE, 46, 130, 118, 152, 0, M_BLUE_SHADE),
+    # 12: KENYA (Savannah sun, Kilimanjaro snow cap & rounded Acacia canopies)
+    [(LM_DISC, 26, 204, 10, M_ORANGE),
+     (LM_CONE, 46, 130, 118, 152, 0, M_BLUE_SHADE),
      (LM_CONE, 46, 66, 118, 152, 0, M_WHITE),
      (LM_RECT, 88, 130, 44, 49, M_GOLD_SHADE),
      (LM_RECT, 80, 88, 18, 76, M_GREEN_SHADE),
      (LM_RECT, 100, 130, 210, 215, M_GOLD_SHADE),
      (LM_RECT, 92, 100, 188, 238, M_GREEN_SHADE),
      (LM_RECT, 130, 134, 0, 251, M_GOLD_SHADE)],
-    # 13: NEW YORK (Manhattan skyline + Empire State + Statue of Liberty)
-    [(LM_RECT, 58, 130, 26, 56, M_BLUE_SHADE),
+    # 13: NEW YORK (Moon + Manhattan skyline + Empire State + Statue of Liberty)
+    [(LM_DISC, 22, 34, 8, M_WHITE),
+     (LM_RECT, 58, 130, 26, 56, M_BLUE_SHADE),
      (LM_RECT, 18, 32, 92, 95, M_WHITE),
      (LM_RECT, 32, 48, 84, 103, M_BLUE_SHADE),
      (LM_RECT, 48, 130, 74, 113, M_VIOLET_SHADE),
@@ -809,8 +861,9 @@ LANDMARKS = [
      (LM_CONE, 58, 98, 210, 218, 3, M_GREEN_SHADE),
      (LM_RECT, 98, 130, 202, 226, M_GOLD_SHADE),
      (LM_RECT, 130, 134, 0, 251, M_BLUE)],
-    # 14: MAYA (Chichen Itza stepped pyramid + central staircase)
-    [(LM_RECT, 34, 48, 102, 150, M_VIOLET_SHADE),
+    # 14: MAYA (Chichen Itza stepped pyramid + jungle sun)
+    [(LM_DISC, 24, 40, 9, M_ORANGE),
+     (LM_RECT, 34, 48, 102, 150, M_VIOLET_SHADE),
      (LM_RECT, 38, 48, 120, 132, M_ARCH_CUT),
      (LM_RECT, 48, 68, 84, 168, M_GOLD_SHADE),
      (LM_RECT, 68, 90, 64, 188, M_VIOLET_SHADE),
@@ -826,8 +879,9 @@ LANDMARKS = [
      (LM_CONE, 42, 122, 178, 188, 0, M_WHITE_SHADE),
      (LM_RECT, 122, 128, 14, 238, M_WHITE),
      (LM_RECT, 128, 135, 0, 251, M_BLUE)],
-    # 16: EASTER ISLAND (Volcanic crater + Twin Moai statues with Pukao topknots)
-    [(LM_CONE, 70, 130, 88, 164, 2, M_VIOLET_SHADE),
+    # 16: EASTER ISLAND (Sunset disc + Volcanic crater + Twin Moai statues)
+    [(LM_DISC, 26, 126, 11, M_ORANGE),
+     (LM_CONE, 70, 130, 88, 164, 2, M_VIOLET_SHADE),
      (LM_RECT, 34, 44, 42, 68, M_GOLD_SHADE),
      (LM_RECT, 44, 130, 38, 74, M_VIOLET_SHADE),
      (LM_RECT, 54, 72, 74, 82, M_VIOLET_SHADE),
@@ -851,14 +905,8 @@ def main():
         f.write("; Auto-generated by build_pang_assets.py\n")
         f.write("; ===================================================================\n\n")
 
-        # HGR Tables
-        f.write("hgr_lo:\n")
-        for i in range(0, 192, 16):
-            f.write("    .byte " + ", ".join(f"${b:02X}" for b in hgr_lo[i:i+16]) + "\n")
-        f.write("\nhgr_hi:\n")
-        for i in range(0, 192, 16):
-            f.write("    .byte " + ", ".join(f"${b:02X}" for b in hgr_hi[i:i+16]) + "\n")
-        f.write("\n")
+        # NOTE: hgr_lo ($0200) and hgr_hi ($0300) are generated at runtime by InitHgrTables
+        # to save 384 bytes of binary space below DOS 3.3 HIMEM ($9600)!
 
         # BgCache pre-biased Row Tables (Y = 0..151)
         f.write("bg_row_lo:\n")
@@ -869,11 +917,8 @@ def main():
             f.write("    .byte " + ", ".join(f"${b:02X}" for b in bg_hi[i:i+16]) + "\n")
         f.write("\n")
 
-        # Small multiplication tables sized exactly per ball height (S=7, M=12, L=18, XL=24)
-        f.write("mult2_table:\n    .byte " + ", ".join(str(i * 2) for i in range(8)) + "\n")
-        f.write("mult3_table:\n    .byte " + ", ".join(str(i * 3) for i in range(12)) + "\n")
-        f.write("mult4_table:\n    .byte " + ", ".join(str(i * 4) for i in range(18)) + "\n")
-        f.write("mult5_table:\n    .byte " + ", ".join(str(i * 5) for i in range(24)) + "\n\n")
+        # Small multiplication table for pre-shifted S (7x7) ball
+        f.write("mult2_table:\n    .byte " + ", ".join(str(i * 2) for i in range(8)) + "\n\n")
 
         # Row * 20 table for TileMap (rows 0..19)
         f.write("row20_lo:\n    .byte " + ", ".join(f"${((i * 20) & 0xFF):02X}" for i in range(20)) + "\n")
@@ -887,9 +932,6 @@ def main():
             f.write(f"{name}_offset_lo:\n    .byte " + ", ".join(f"${(o & 0xFF):02X}" for o in offs) + "\n")
             f.write(f"{name}_offset_hi:\n    .byte " + ", ".join(f"${((o >> 8) & 0xFF):02X}" for o in offs) + "\n\n")
 
-        write_shift_offsets("shift_ball0", 24 * 5)    # 120 (XL 28x24)
-        write_shift_offsets("shift_ball1", 18 * 4)    # 72  (L  20x18)
-        write_shift_offsets("shift_ball2", 12 * 3)    # 36  (M  12x12)
         write_shift_offsets("shift_ball3", 7 * 2)     # 14  (S   7x7)
 
         # Sprite emitters
@@ -925,10 +967,14 @@ def main():
         emit_unshifted_2byte("spr_grapple_claw", ART_GRAPPLE_CLAW, 0x80)
         emit_unshifted_2byte("spr_vulcan_shot", ART_VULCAN_SHOT, 0x80)
 
-        f.write("; Pop splash (14x12, unshifted 2 bytes/row)\nspr_pop_splash:\n")
+        f.write("; Pop splash frame 1 & 2 (14x12, unshifted 2 bytes/row)\nspr_pop_splash:\n")
         splash_bytes = make_unshifted_2byte(ART_POP_SPLASH, 0x80)
         for y in range(0, len(splash_bytes), 2):
             f.write(f"    .byte ${splash_bytes[y]:02X}, ${splash_bytes[y+1]:02X}\n")
+        f.write("\nspr_pop_splash2:\n")
+        splash2_bytes = make_unshifted_2byte(ART_POP_SPLASH2, 0x80)
+        for y in range(0, len(splash2_bytes), 2):
+            f.write(f"    .byte ${splash2_bytes[y]:02X}, ${splash2_bytes[y+1]:02X}\n")
         f.write("\n")
 
         # Animated Zigzag Cable table: 7 shifts x 4 scanline phase rows (2 bytes/row = 56 bytes)
@@ -946,11 +992,19 @@ def main():
                 f.write(f"    .byte ${b0:02X}, ${b1:02X}\n")
         f.write("\n")
 
-        # 4 Master Bubble sizes (dynamically tinted Orange / Blue / Green at blit time!)
-        emit_shifted("spr_ball0", make_bubble_art(28, 24), 5, 0x80)  # XL 28x24
-        emit_shifted("spr_ball1", make_bubble_art(20, 18), 4, 0x80)  # L  20x18
-        emit_shifted("spr_ball2", make_bubble_art(12, 12), 3, 0x80)  # M  12x12
-        emit_shifted("spr_ball3", make_bubble_art(7, 7), 2, 0x80)    # S   7x7
+        def emit_unshifted_nbyte(name, art, bpl):
+            rows, _, h = parse_art_rows(art)
+            f.write(f"; {name} ({h} rows x {bpl} bytes, unshifted 7-bit HGR)\n{name}:\n")
+            for row in rows:
+                seg = [(row >> (b * 7)) & 0x7F for b in range(bpl)]
+                f.write("    .byte " + ", ".join(f"${v:02X}" for v in seg) + "\n")
+            f.write("\n")
+
+        # 4 Master Bubble sizes (XL/L/M unshifted -> fast <=3-bit runtime shift! S pre-shifted!)
+        emit_unshifted_nbyte("spr_ball0", make_bubble_art(28, 24), 4)  # XL 28x24 (96 bytes)
+        emit_unshifted_nbyte("spr_ball1", make_bubble_art(20, 18), 3)  # L  20x18 (54 bytes)
+        emit_unshifted_nbyte("spr_ball2", make_bubble_art(12, 12), 2)  # M  12x12 (24 bytes)
+        emit_shifted("spr_ball3", make_bubble_art(7, 7), 2, 0x80)      # S   7x7  (98 bytes)
 
         # 8 Unshifted 14x12 Power-Up / Bonus Item sprites
         f.write("; Item icons (8 x 24 bytes = 192 bytes)\nspr_items:\n")
@@ -964,60 +1018,65 @@ def main():
         f.write("\n")
 
         # 14x8 Tile Graphics (2 bytes wide x 8 scanlines = 16 bytes each)
+        # Note: even screen byte has even bits=Blue($D5) / odd bits=Orange($AA);
+        #       odd  screen byte has even bits=Orange($D5) / odd bits=Blue($AA)!
         f.write("; Tile graphics (2 bytes wide x 8 scanlines)\n")
-        # 1. Solid Steel / Gold Platform (White top rim + riveted orange/white core)
+        # 1. Solid Steel Platform (Crisp White top bevel + riveted BLUE steel girder)
         f.write("tile_solid_gfx:\n")
-        for _ in range(1):
-            f.write("    .byte $FF, $FF\n")
-            f.write("    .byte $AA, $D5\n")
-            f.write("    .byte $D5, $AA\n")
-            f.write("    .byte $DB, $B6\n")
-            f.write("    .byte $D5, $AA\n")
-            f.write("    .byte $AA, $D5\n")
-            f.write("    .byte $FF, $FF\n")
-            f.write("    .byte $80, $80\n\n")
-        # 2. Breakable Brick 1 (Orange/White masonry)
-        f.write("tile_break_gfx:\n")
-        f.write("    .byte $FF, $FF\n")
-        f.write("    .byte $D5, $AA\n")
-        f.write("    .byte $D5, $AA\n")
-        f.write("    .byte $FF, $FF\n")
-        f.write("    .byte $95, $A9\n")
-        f.write("    .byte $D5, $AA\n")
-        f.write("    .byte $FF, $FF\n")
-        f.write("    .byte $80, $80\n\n")
-        # 3. Ladder (Twin Orange rails & horizontal rungs centered in 14 px)
-        f.write("tile_ladder_gfx:\n")
-        f.write("    .byte $98, $86\n")
-        f.write("    .byte $F8, $8F\n")
-        f.write("    .byte $98, $86\n")
-        f.write("    .byte $98, $86\n")
-        f.write("    .byte $F8, $8F\n")
-        f.write("    .byte $98, $86\n")
-        f.write("    .byte $98, $86\n")
-        f.write("    .byte $F8, $8F\n\n")
-        # 4. Breakable Crystal 2 (Green/White crystal block)
-        f.write("tile_break2_gfx:\n")
-        f.write("    .byte $7F, $7F\n")
-        f.write("    .byte $55, $2A\n")
-        f.write("    .byte $3E, $3E\n")
-        f.write("    .byte $55, $2A\n")
-        f.write("    .byte $3E, $3E\n")
-        f.write("    .byte $55, $2A\n")
-        f.write("    .byte $7F, $7F\n")
-        f.write("    .byte $00, $00\n\n")
-        # 5. Outer Arena Masonry Wall Brick
-        f.write("tile_wall_gfx:\n")
-        f.write("    .byte $AA, $D5\n")
-        f.write("    .byte $FF, $FF\n")
-        f.write("    .byte $D5, $AA\n")
-        f.write("    .byte $E0, $C3\n")
-        f.write("    .byte $D5, $AA\n")
-        f.write("    .byte $FF, $FF\n")
-        f.write("    .byte $D5, $AA\n")
-        f.write("    .byte $83, $B8\n\n")
+        f.write("    .byte $FF, $FF\n")  # Bright white metallic top bevel
+        f.write("    .byte $D5, $AA\n")  # Pure Blue steel upper
+        f.write("    .byte $DD, $BA\n")  # Blue steel with crisp white rivets
+        f.write("    .byte $D5, $AA\n")  # Pure Blue steel mid
+        f.write("    .byte $D5, $AA\n")  # Pure Blue steel lower
+        f.write("    .byte $DD, $BA\n")  # Bottom rivets
+        f.write("    .byte $D5, $AA\n")  # Blue bottom edge
+        f.write("    .byte $80, $80\n\n")# Dark shadow line
 
-        # 8x8 ASCII Font (ASCII 32..90)
+        # 2. Breakable Brick 1 (Warm ORANGE terracotta bricks with dark mortar seams)
+        f.write("tile_break_gfx:\n")
+        f.write("    .byte $AA, $D5\n")  # Orange top highlight
+        f.write("    .byte $AA, $D5\n")  # Upper brick course
+        f.write("    .byte $A8, $D4\n")  # Brick vertical mortar gap
+        f.write("    .byte $80, $80\n")  # Dark horizontal mortar seam
+        f.write("    .byte $AA, $D5\n")  # Lower staggered brick course
+        f.write("    .byte $A2, $D5\n")  # Staggered vertical mortar gap
+        f.write("    .byte $AA, $D5\n")  # Lower brick bottom
+        f.write("    .byte $80, $80\n\n")# Dark shadow line
+
+        # 3. Ladder (Sleek ORANGE/GOLD side rails & crisp spaced white rungs - Buster pops cleanly!)
+        f.write("tile_ladder_gfx:\n")
+        f.write("    .byte $88, $90\n")  # Sleek orange twin side rails (cols 3 & 11)
+        f.write("    .byte $F8, $9F\n")  # Crisp white/orange horizontal rung
+        f.write("    .byte $88, $90\n")  # Open space between rungs
+        f.write("    .byte $88, $90\n")  # Open space between rungs
+        f.write("    .byte $88, $90\n")  # Open space between rungs
+        f.write("    .byte $F8, $9F\n")  # Crisp horizontal rung
+        f.write("    .byte $88, $90\n")  # Open space
+        f.write("    .byte $88, $90\n\n")# Open space
+
+        # 4. Breakable Crystal 2 (Sparkling EMERALD GREEN/WHITE faceted crystal block)
+        f.write("tile_break2_gfx:\n")
+        f.write("    .byte $7F, $7F\n")  # Crisp white crystal rim
+        f.write("    .byte $2A, $55\n")  # Pure emerald green
+        f.write("    .byte $3E, $55\n")  # Bright crystal facet highlight
+        f.write("    .byte $2A, $55\n")  # Emerald interior
+        f.write("    .byte $2A, $7D\n")  # Secondary crystal gleam
+        f.write("    .byte $2A, $55\n")  # Emerald lower
+        f.write("    .byte $7F, $7F\n")  # Bottom rim
+        f.write("    .byte $00, $00\n\n")# Clean dark separation
+
+        # 5. Outer Arena Frame Wall (Clean 3D beveled Blue-Steel arcade cabinet border)
+        f.write("tile_wall_gfx:\n")
+        f.write("    .byte $FF, $FF\n")  # Bright white top bevel
+        f.write("    .byte $D5, $AA\n")  # Blue steel face
+        f.write("    .byte $DD, $BA\n")  # Blue steel + crisp rivets
+        f.write("    .byte $80, $80\n")  # Clean dark masonry groove
+        f.write("    .byte $AA, $D5\n")  # Warm orange/gold accent band
+        f.write("    .byte $D5, $AA\n")  # Blue steel face
+        f.write("    .byte $D5, $AA\n")  # Blue steel lower
+        f.write("    .byte $80, $80\n\n")# Clean dark seam
+
+        # 8x8 ASCII Font (ASCII 32..90) - Bit 7 set ($80) for crisp bright white Group-1 text
         f.write("font_base_32:\n")
         for code in range(32, 91):
             bitrows = FONT_RAW.get(code, ["........"] * 8)
@@ -1027,6 +1086,8 @@ def main():
                 for bi, ch in enumerate(r[:7]):
                     if ch == '#':
                         val |= (1 << bi)
+                if val:
+                    val |= 0x80
                 hgr_bytes.append(val)
             f.write("    .byte " + ", ".join(f"${v:02X}" for v in hgr_bytes) + "\n")
         f.write("\n")
