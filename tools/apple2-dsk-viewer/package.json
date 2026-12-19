@@ -1,0 +1,104 @@
+{
+  "name": "apple2-dsk-viewer",
+  "displayName": "Apple II DSK Viewer",
+  "description": "Apercu interactif complet des images disquettes Apple II (DOS 3.3 & ProDOS : .dsk, .do, .po) base sur list_cat.py : catalogue, apercu BASIC/ASM/Hex/Texte/HGR, carte VTOC interactive, diagnostic et carte memoire 64 Ko.",
+  "version": "1.0.1",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "apple2",
+    "apple ii",
+    "dsk",
+    "dos 3.3",
+    "prodos",
+    "disk",
+    "hgr",
+    "6502"
+  ],
+  "activationEvents": [
+    "onCustomEditor:apple2DskViewer.editor",
+    "onCommand:apple2DskViewer.openViewer",
+    "onCommand:apple2DskViewer.openWithGui",
+    "onCommand:apple2DskViewer.openInAppleWin"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "apple2DskViewer.editor",
+        "displayName": "Apple II Disk Inspector",
+        "selector": [
+          { "filenamePattern": "*.dsk" },
+          { "filenamePattern": "*.DSK" },
+          { "filenamePattern": "*.do" },
+          { "filenamePattern": "*.DO" },
+          { "filenamePattern": "*.po" },
+          { "filenamePattern": "*.PO" }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "apple2DskViewer.openViewer",
+        "title": "Inspecter la disquette Apple II",
+        "category": "Apple II DSK"
+      },
+      {
+        "command": "apple2DskViewer.openWithGui",
+        "title": "Ouvrir dans list_cat GUI (Tkinter)",
+        "category": "Apple II DSK"
+      },
+      {
+        "command": "apple2DskViewer.openInAppleWin",
+        "title": "Lancer la disquette dans AppleWin",
+        "category": "Apple II DSK"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "when": "resourceExtname == .dsk || resourceExtname == .DSK || resourceExtname == .do || resourceExtname == .DO || resourceExtname == .po || resourceExtname == .PO",
+          "command": "apple2DskViewer.openViewer",
+          "group": "navigation@1"
+        },
+        {
+          "when": "resourceExtname == .dsk || resourceExtname == .DSK || resourceExtname == .do || resourceExtname == .DO || resourceExtname == .po || resourceExtname == .PO",
+          "command": "apple2DskViewer.openWithGui",
+          "group": "navigation@2"
+        },
+        {
+          "when": "resourceExtname == .dsk || resourceExtname == .DSK || resourceExtname == .do || resourceExtname == .DO || resourceExtname == .po || resourceExtname == .PO",
+          "command": "apple2DskViewer.openInAppleWin",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Apple II DSK Viewer",
+      "properties": {
+        "apple2DskViewer.pythonPath": {
+          "type": "string",
+          "default": "python",
+          "description": "Chemin de l'executables Python utilise pour analyser les disquettes (.dsk/.do/.po)."
+        },
+        "apple2DskViewer.appleWinPath": {
+          "type": "string",
+          "default": "",
+          "description": "Chemin vers AppleWin.exe (si vide, reutilise rpwa2.emulator.path)."
+        },
+        "apple2DskViewer.showDeletedByDefault": {
+          "type": "boolean",
+          "default": false,
+          "description": "Afficher les fichiers supprimes du catalogue par defaut."
+        }
+      }
+    }
+  }
+}

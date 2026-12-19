@@ -138,6 +138,18 @@ Ces créations combinent les contraintes matérielles d'époque (1 MHz, 48 Ko / 
 
 ---
 
+### 12. 🥬 Cabbage Patch Kids: Adventures in the Park (Konami / ColecoVision 1984)
+* **Dossier du projet** : [`Cabbage Patch Kids - Adventure in Park/`](file:///Cabbage%20Patch%20Kids%20-%20Adventure%20in%20Park/) (Documentation détaillée : [`Cabbage Patch Kids - Adventure in Park/README.md`](file:///Cabbage%20Patch%20Kids%20-%20Adventure%20in%20Park/README.md))
+* **Fichiers sources & Disquette** : [`cpk.asm`](file:///Cabbage%20Patch%20Kids%20-%20Adventure%20in%20Park/cpk.asm) → [`CPK.DSK`](file:///Cabbage%20Patch%20Kids%20-%20Adventure%20in%20Park/CPK.DSK) & [`AI-ASM.DSK`](file:///AI-ASM.DSK)
+* **Mode graphique** : Haute Résolution HGR NTSC 280×192 (cadrage fidèle 1:1 `224×192` centré) avec Double Buffering (Pages 1 & 2) et *Dirty Rectangles* zéro scintillement.
+* **Moteur & Caractéristiques** :
+  - **Fidélité visuelle ColecoVision restaurée** : 250 tuiles HGR dédupliquées sur les 3 tiers VRAM du TMS9918A (bornes cylindriques 3D colorées, ressorts en X, couchers de soleil avec montagnes vertes et prairies en perspective 3D, portail `"BABYLAND PARK"`, feu de camp animé) et 38 sprites masqués (cycle de marche d'Anna à 4 temps, chute horizontale animée, 4 visages expressifs du HUD).
+  - **Physique & Gameplay Konami authentiques** : super-rebond de 88 pixels sur ressort permettant d'attraper la pomme bonus à 200 pts, bonus `+100 pts` de saut d'obstacles, distinction bitume / éclaboussure d'eau, modes 1 ou 2 joueurs (`1P / HI / 2P`) et *Skill 1–4*.
+  - **Audio polyphonique 2 voix (*Electric Duet* sur `$C030`)** : fanfares Konami restituées à 2 voix indépendantes (79 cycles TDM) et musiques de stages impairs/pairs rythmées.
+  - **Contrôles réactifs** : gestion clavier Apple //e *Any-Key-Down* (`$C010`), joystick analogique 2 axes et sortie propre vers DOS 3.3 via `[ESC]`.
+
+---
+
 ## 🛠️ Boîte à Outils & Workflow Python
 
 Le projet inclut une suite d'utilitaires Python pour faciliter le cycle de développement :
@@ -209,7 +221,7 @@ Une disquette bootable spéciale créée comme cadeau surprise pour "Grand Frèr
 
 ### 4. Jouer dans l'émulateur
 Insérez l'image [`AI-ASM.DSK`](file:///AI-ASM.DSK) ou [`ANNIVERSAIRE.DSK`](file:///anniversaire/ANNIVERSAIRE.DSK) dans le lecteur 1 de votre émulateur :
-- Un menu interactif démarre automatiquement au boot (`HELLO`) et vous permet de sélectionner n'importe quel jeu (`1` à `9`, `A`, `B`, `S`, `P`, `M`).
+- Un menu interactif démarre automatiquement au boot (`HELLO`) et vous permet de sélectionner n'importe quel jeu (`1` à `9`, `A`, `B`, `C`, `K`, `P`, `M`).
 - Vous pouvez également lancer directement un jeu depuis le prompt Applesoft `]` :
 ```basic
 BRUN INVADERS
@@ -228,6 +240,7 @@ RUN SNAKE_2L
 BLOAD PI: CALL 4096
 BRUN BACH
 BRUN PANG
+BRUN CPK
 ```
 
 ---

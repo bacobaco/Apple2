@@ -1,35 +1,47 @@
-
 ; =============================================================================
-; CABBAGE PATCH KIDS: ADVENTURES IN THE PARK (Apple //e 6502 Native Port)
+; CABBAGE PATCH KIDS: ADVENTURES IN THE PARK — ENHANCED EDITION (Apple //e 6502)
 ; =============================================================================
-; Single-file standalone source reconstructed by full reverse-engineering
-; of the 1984 ColecoVision Konami ROM (cabbage.col, 16 KB Z80).
+; Standalone native 6502 port reconstructed & enhanced from the 1984 Konami /
+; ColecoVision ROM (cabbage.col, 16 KB Z80 + TMS9918A + SN76489).
+;
+; Major Enhancements:
+;   - 250 deduplicated NTSC HGR tiles extracted across all 3 TMS9918A screen
+;     thirds (5 3D colored bollards, X-coil springs, sunset perspective fields,
+;     green mountain ranges, wooden stump, 2-frame campfire, fringe-free gate).
+;   - 18 multi-color Anna sprites (4-step walk cycle with 1px stride bob, jump
+;     tuck/pit-edge slip pose, horizontal flat-on-back knockdown with twitching)
+;     + 20 game/HUD sprites (spiky burr, green-leaf apple, 2-color bee, and all
+;     4 Cabbage Patch Kid HUD expressions: Happy, Worried, Crying, Cheering).
+;   - Authentic Konami physics: $A400 88px Super Spring Bounce to grab the 200pt
+;     Apple, +100pt obstacle jump-over bonuses, hard-pavement vs water-splash
+;     knockdowns, accurate 60Hz-equivalent Time Bar & real Time-Out.
+;   - Responsive Apple //e AKD ($C010 bit 7) instant-stop keyboard controls,
+;     full 2-axis analog joystick (X walk + Y jump/drop), and [ESC] clean exit.
+;   - Paul Lutus Electric Duet 79-cycle 2-Voice Polyphonic TDM synthesizer on
+;     $C030 for all Konami jingles + exact rhythmic Stage-alternating BGM.
 ;
 ; Memory Map:
-;   $0800..$1F7F : Low Data Segment (relocated from load image at boot):
-;                    - 254 deduplicated smart NTSC HGR tiles (even & odd)
-;                    - 64 crisp 7x8 HUD/BIOS font glyphs
-;                    - HGR scanline, div7/mod7, and cx_to_sx lookup tables
+;   $0800..$1DDF : Low Data Segment (NTSC HGR tiles, 7x8 font, HGR & X LUTs)
 ;   $2000..$3FFF : HGR Page 1 (Double buffer A)
-;   $4000..$5FFF : HGR Page 2 (Double buffer B; initially holds BootStub + LowImg)
-;   $6000..$8FFF : Main Engine, Multi-color Masked Sprites, Shift7 LUT,
-;                    32 Scenes (4 templates + patches), Vines, Stepping Piers,
-;                    and $C030 Speaker Audio Engine
-;   $9000..$95FF : Runtime BSS (StaticMap[640], DirtyRects P1/P2, 1P/2P States)
+;   $4000..$5FFF : HGR Page 2 (Double buffer B)
+;   $6000..$8FFF : Main Engine, 2-Voice TDM Audio, Masked 21px Blitter, HUD
+;   $9100..$95FF : Runtime BSS (StaticMap[640], DirtyRects P1/P2, 1P/2P States)
 ;   $9600..$BFFF : Apple II DOS 3.3 untouched!
+;   $D000..$FBFF : Language Card Bank 2 RAM (Templates, Sprites, Shift7, Music)
 ; =============================================================================
 
         .cpu "6502"
 
 ; --- Soft Switches & Hardware ---
 KBD         = $C000
-KBDSTRB     = $C010
+KBDSTRB     = $C010     ; Read bit 7 = AKD (Any-Key-Down on Apple //e); BIT/STA clears strobe
 SPKR        = $C030
 TXTCLR      = $C050
 TXTSET      = $C051
 MIXCLR      = $C052
 PAGE1       = $C054
 PAGE2       = $C055
+LORES       = $C056
 HIRES       = $C057
 PB0         = $C061
 PB1         = $C062
@@ -37,7 +49,13 @@ PADDL0      = $C064
 PADDL1      = $C065
 PTRIG       = $C070
 
-; --- Zero Page ($00..$5F) ---
+; --- Apple II Monitor ROM ---
+SETTXT      = $FB2F
+HOME        = $FC58
+COUT        = $FDED
+BASIC_WARM  = $E003
+
+; --- Zero Page ($00..$57) ---
 zp_ptr0     = $00
 zp_ptr1     = $02
 zp_ptr2     = $04
@@ -63,7 +81,7 @@ zp_spr_h    = $1D
 zp_spr_x    = $1E       ; Playfield X (0..222 even)
 zp_spr_y    = $1F       ; Playfield Y (0..191)
 zp_shift    = $20
-zp_palmask  = $21       ; Low 16-bit palette rows for 16px sprites
+zp_palmask  = $21       ; Rows 0..15 palette bits
 zp_palmaskH = $22
 zp_d0       = $24
 zp_d1       = $25
@@ -77,20 +95,52 @@ zp_rbox_c0  = $2C
 zp_rbox_r0  = $2D
 zp_rbox_w   = $2E
 zp_rbox_h   = $2F
+zp_palhi0   = $48       ; Rows 16..31 palette bits (used by Anna horizontal stun!)
+zp_palhi1   = $49
+
+; --- Electric Duet 2-Voice Polyphonic TDM ZP ($50..$56) ---
+zp_ed_v1    = $50
+zp_ed_v2    = $51
+zp_ed_dur   = $52
+zp_ed_d1    = $53
+zp_ed_d2    = $54
+zp_ed_st    = $55
+zp_ed_cnt   = $56
+zp_ed_scale = $57       ; 1 = jingles (20ms/unit), 4 = bgm_park_2v (5-tick/unit -> ~80ms)
+mb_base     = $58       ; 2-byte pointer to detected Mockingboard VIA ($C400 or $C500)
 
 ; =============================================================================
-; BOOT RELOCATOR AT $1000 (DOS BRUN ENTRY POINT - ZERO OVERLAP WITH DOS 3.3!)
+; BOOT RELOCATOR AT $1000 (DOS 3.3 BRUN ENTRY POINT)
 ; =============================================================================
         * = $1000
 
 BootStart:
         SEI
         CLD
-        ; Enable Apple //e 16KB Language Card RAM Bank 2 (Read RAM + Write RAM)
+        TSX
+        STX $90E0               ; Preserve exact DOS 3.3 stack pointer
+        ; Preserve entire Zero Page $00..$5F (CSWL/KSWL $36..$39, Monitor & DOS vectors) untouched!
+        LDX #$5F
+_bs_svp:
+        LDA $00,X
+        STA $9080,X
+        DEX
+        BPL _bs_svp
+        ; Detect genuine Apple //e / //c / IIgs ($FBB3 == $06) BEFORE banking out Monitor ROM!
+        ; On Apple II/II+, $C010 does NOT implement AKD and floats HGR bit 7!
+        LDA #$00
+        LDX $FBB3
+        CPX #$06
+        BNE _bs_not_iie
+        LDA #$01
+_bs_not_iie:
+        STA $90E1
+
+        ; Enable Apple //e / 64K Language Card RAM Bank 2 (Read RAM + Write RAM)
         LDA $C083
         LDA $C083
 
-        ; 1. Copy LC High Data ($D000..$FA00) first (non-overlapping!)
+        ; 1. Copy LC High Data ($D000..$F7FF) first (non-overlapping!)
         LDA #<LoadLCSrc
         STA zp_ptr0
         LDA #>LoadLCSrc
@@ -102,7 +152,7 @@ BootStart:
         LDX #>(LoadLCEnd - LoadLCSrc + 255)
         JSR BootCopyPages
 
-        ; 2. Copy Main Engine ($6000..$7FFF) second (source < $4800 < $6000, non-overlapping!)
+        ; 2. Copy Main Engine ($6000..$8FFF) second (source < $6000, non-overlapping!)
         LDA #<LoadMainSrc
         STA zp_ptr0
         LDA #>LoadMainSrc
@@ -114,7 +164,8 @@ BootStart:
         LDX #>(LoadMainEnd - LoadMainSrc + 255)
         JSR BootCopyPages
 
-        ; 3. Enter relocated $6000 Engine to pull LowData ($0800..$1EFF) down!
+        ; 3. Enter relocated $6000 Engine!
+        LDX $90E0
         JMP InitLowAndBoot
 
 BootCopyPages:
@@ -130,295 +181,293 @@ _bcp_lp:
         BNE _bcp_lp
         RTS
 
+BootSavedSP:
+        .byte $FF
+
 ; =============================================================================
-; LOW DATA SEGMENT ($0800..$1FFF) - Relocated before HGR clear!
+; LOW DATA SEGMENT ($0800..$1EFF) - Relocated before HGR clear!
 ; =============================================================================
 LoadLowSrc:
         .logical $0800
 
-; Even tiles scanline 0
 tile_ev_r0:
-        .byte $00,$2A,$AA,$D5,$D5,$D5,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA
-        .byte $AA,$AA,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$AA,$AA,$AA
-        .byte $AA,$AA,$AA,$AA,$AA,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$AA,$AA,$FF
-        .byte $2A,$0A,$2A,$2A,$2A,$2A,$AA,$2A,$AA,$2A,$2A,$AA,$AA,$A8,$A0,$AA
-        .byte $8A,$2A,$2A,$00,$2A,$00,$83,$00,$86,$98,$E0,$98,$00,$E0,$00,$E0
-        .byte $98,$83,$02,$FF,$EA,$EA,$D5,$AA,$AA,$A8,$8A,$AA,$8A,$00,$AA,$A0
-        .byte $AA,$AA,$82,$A8,$82,$AA,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $8C,$00,$98,$B0,$00,$98,$00,$98,$E0,$00,$86,$8C,$98,$E0,$98,$8C
-        .byte $E0,$83,$86,$E0,$B0,$98,$00,$83,$E0,$00,$B0,$00,$98,$8C,$00,$8C
-        .byte $00,$98,$83,$00,$B0,$98,$86,$98,$00,$B0,$86,$E0,$00,$E0,$83,$8C
-        .byte $98,$00,$E0,$86,$2A,$2A,$2A,$28,$28,$2A,$2A,$22,$2A,$28,$2A,$00
-        .byte $00,$00,$00,$00,$AA,$AA,$AA,$AA,$AA,$AA,$E3,$FF,$DF,$00,$00,$FF
-        .byte $FB,$DF,$98,$98,$9F,$DF,$DC,$8C,$B0,$9B,$98,$EC,$2A,$0A,$0A,$2A
-        .byte $0A,$2A,$00,$00,$00,$00,$00,$00,$00,$FF,$0B,$FF,$FF,$7F,$FF,$D5
-        .byte $D5,$D5,$FF,$FF,$FF,$FF,$00,$00,$94,$FF,$FF,$FF,$FF,$FF,$88,$88
-        .byte $FF,$D5,$BF,$FB,$FF,$FF,$EF,$FE
+        .byte $00,$00,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$22
+        .byte $AA,$AA,$2A,$28,$22,$2A,$2A,$02,$AA,$A8,$80,$AA,$8A,$AA,$AA,$A0
+        .byte $8A,$AA,$8A,$00,$AA,$80,$AA,$AA,$80,$A8,$82,$02,$AA,$FF,$7F,$7F
+        .byte $D5,$D5,$D5,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$7F
+        .byte $7F,$7F,$7F,$7D,$7D,$7C,$1F,$5F,$5F,$7F,$2A,$2A,$22,$2A,$28,$0A
+        .byte $7F,$7C,$1F,$2A,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA
+        .byte $AA,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF
+        .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$EA,$EA,$D5,$FF,$FF,$FF,$FF
+        .byte $00,$00,$FF,$D5,$D5,$D5,$FF,$FF,$00,$00,$00,$00,$00,$00,$00,$FF
+        .byte $D7,$D5,$D5,$2A,$2A,$AA,$FF,$FF,$CF,$FA,$FF,$FF,$94,$00,$00,$00
+        .byte $7D,$49,$5F,$00,$75,$41,$57,$00,$AA,$AA,$AA,$19,$08,$4C,$AA,$AA
+        .byte $AA,$1D,$5D,$5C,$08,$04,$10,$08,$08,$00,$00,$40,$00,$00,$10,$00
+        .byte $18,$08,$40,$00,$08,$20,$08,$04,$20,$08,$00,$02,$40,$10,$08,$01
+        .byte $20,$08,$01,$04,$08,$02,$20,$00,$02,$08,$01,$00,$02,$40,$08,$01
+        .byte $00,$00,$08,$10,$00,$04,$0C,$00,$FF,$FF,$FF,$FF,$FF,$EA,$AB,$FF
+        .byte $FF,$BE,$98,$E6,$86,$E6,$BE,$BE,$BE,$E6
 tile_ev_r1:
-        .byte $00,$2A,$AA,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$8D,$D8
-        .byte $D5,$D5,$FF,$FF,$AA,$FF,$AA,$AA,$AA,$8A,$A8,$AA,$AA,$D5,$D5,$D5
-        .byte $D5,$D5,$D5,$D5,$D5,$FF,$FF,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA
-        .byte $02,$02,$2A,$2A,$2A,$2A,$AA,$2A,$AA,$2A,$2A,$2A,$AA,$A8,$A0,$AA
-        .byte $82,$2A,$2A,$00,$2A,$00,$83,$00,$86,$8C,$E0,$98,$00,$E0,$00,$E0
-        .byte $B0,$86,$0A,$FF,$EA,$EA,$D5,$AA,$8A,$A0,$8A,$A8,$8A,$A0,$AA,$A0
-        .byte $AA,$AA,$82,$A8,$8A,$AA,$98,$BE,$9E,$E6,$86,$E6,$BE,$BE,$B6,$00
-        .byte $86,$00,$98,$98,$00,$98,$00,$98,$E0,$00,$83,$8C,$8C,$E0,$8C,$86
-        .byte $B0,$00,$86,$E0,$B0,$8C,$00,$83,$E0,$00,$E0,$00,$98,$98,$00,$98
-        .byte $00,$98,$86,$00,$B0,$B0,$86,$B0,$00,$E0,$8C,$00,$00,$E0,$83,$8C
-        .byte $B0,$00,$E0,$86,$2A,$2A,$2A,$28,$28,$2A,$2A,$22,$2A,$28,$2A,$00
-        .byte $00,$00,$00,$00,$AA,$AA,$AA,$AA,$AA,$AA,$F7,$FC,$9F,$00,$00,$FE
-        .byte $FF,$BF,$83,$E0,$8F,$9C,$D8,$00,$00,$8C,$98,$B0,$2A,$0A,$0A,$2A
-        .byte $0A,$2A,$00,$F8,$8F,$F8,$8F,$F8,$8F,$FF,$68,$8F,$FF,$6B,$8F,$FF
-        .byte $D5,$D5,$FF,$FF,$FF,$F8,$00,$D5,$D5,$FF,$87,$F0,$FF,$FF,$AB,$FA
-        .byte $D5,$D5,$EF,$F2,$8F,$F8,$A7,$FB
+        .byte $00,$00,$2A,$2A,$0A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$22
+        .byte $AA,$AA,$2A,$28,$22,$2A,$2A,$00,$AA,$A0,$80,$AA,$82,$AA,$8A,$A0
+        .byte $8A,$A8,$8A,$80,$AA,$80,$AA,$AA,$82,$A8,$8A,$00,$AA,$FF,$6B,$2B
+        .byte $D5,$D5,$D5,$D5,$D0,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$85,$2A
+        .byte $2A,$2A,$2A,$28,$28,$28,$0A,$0A,$0A,$2A,$2A,$2A,$22,$2A,$28,$0A
+        .byte $2A,$28,$0A,$3E,$02,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$20,$AA
+        .byte $AA,$AA,$02,$AA,$AA,$AA,$AA,$FF,$AA,$FF,$AA,$FF,$20,$A8,$AA,$AA
+        .byte $AA,$AA,$FF,$AA,$FF,$AA,$FF,$8A,$FF,$EA,$EA,$D5,$FF,$FF,$FF,$0F
+        .byte $00,$D5,$78,$FF,$D5,$D5,$07,$70,$78,$0F,$78,$0F,$78,$0F,$00,$D5
+        .byte $D5,$D5,$D5,$2A,$2A,$AA,$81,$C0,$97,$F2,$FF,$FF,$D5,$00,$00,$00
+        .byte $7E,$FF,$3F,$00,$7C,$77,$1F,$00,$AA,$AA,$AA,$04,$08,$10,$AA,$AA
+        .byte $AA,$05,$1C,$50,$08,$00,$00,$01,$40,$00,$00,$20,$00,$00,$08,$00
+        .byte $08,$08,$20,$00,$04,$20,$04,$02,$10,$04,$00,$02,$40,$10,$04,$01
+        .byte $20,$10,$01,$04,$10,$02,$20,$00,$02,$10,$02,$00,$04,$40,$08,$02
+        .byte $00,$00,$10,$20,$00,$08,$08,$00,$FF,$83,$F0,$BF,$FD,$FA,$AF,$DF
+        .byte $FB,$E6,$BC,$E6,$86,$EE,$E6,$E6,$E6,$B6
 tile_ev_r2:
-        .byte $00,$2A,$AA,$D5,$D5,$D5,$D5,$AA,$AA,$00,$AA,$AA,$AA,$AA,$82,$A0
-        .byte $AA,$AA,$FF,$FF,$00,$FF,$FF,$FF,$FF,$83,$E0,$FF,$FF,$AA,$AA,$2A
-        .byte $AA,$AA,$AA,$2A,$2A,$FF,$FF,$2A,$FF,$FF,$FF,$FF,$FF,$AA,$AA,$AA
-        .byte $00,$00,$2A,$2A,$2A,$2A,$AA,$AA,$2A,$2A,$2A,$2A,$AA,$A8,$A0,$AA
-        .byte $00,$2A,$2A,$0A,$2A,$E0,$00,$00,$83,$8C,$E0,$98,$83,$00,$00,$E0
-        .byte $B0,$86,$20,$FF,$EA,$EA,$D5,$A8,$8A,$A0,$8A,$A8,$8A,$A0,$AA,$A0
-        .byte $AA,$AA,$82,$A8,$8A,$AA,$BC,$E6,$B6,$B6,$86,$EE,$E6,$E6,$B6,$00
-        .byte $86,$00,$8C,$98,$00,$8C,$00,$98,$B0,$E0,$00,$86,$86,$B0,$8C,$86
-        .byte $98,$00,$83,$E0,$98,$8C,$00,$83,$B0,$00,$E0,$00,$B0,$98,$00,$B0
-        .byte $00,$98,$8C,$83,$E0,$E0,$8C,$B0,$00,$E0,$98,$00,$00,$E0,$86,$98
-        .byte $B0,$00,$E0,$8C,$2A,$2A,$2A,$2A,$0A,$2A,$28,$22,$0A,$28,$2A,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$FF,$FE,$BF,$E0,$83,$FB
-        .byte $FF,$EF,$00,$00,$B6,$98,$B6,$E0,$83,$00,$FB,$00,$2A,$22,$28,$2A
-        .byte $0A,$2A,$00,$FE,$BF,$FE,$BF,$FE,$BF,$FF,$2F,$87,$FC,$2B,$83,$FF
-        .byte $FF,$D5,$FF,$FF,$FF,$E0,$D5,$D5,$D5,$FF,$83,$E0,$FE,$BF,$FE,$BF
-        .byte $D5,$D5,$A7,$8A,$87,$F0,$A8,$F2
+        .byte $00,$0A,$2A,$2A,$00,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$22,$08,$22
+        .byte $AA,$AA,$2A,$28,$20,$2A,$2A,$00,$0A,$A0,$80,$AA,$00,$A8,$8A,$A0
+        .byte $8A,$A0,$8A,$80,$AA,$80,$AA,$AA,$82,$A8,$8A,$28,$28,$FF,$7B,$2A
+        .byte $D5,$D5,$D5,$D5,$80,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$00,$AA,$80,$7F
+        .byte $7F,$7F,$7C,$77,$5F,$7F,$7F,$7D,$77,$1F,$2A,$28,$22,$0A,$28,$0A
+        .byte $2A,$28,$0A,$2E,$2A,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$2A,$AA,$2A,$AA
+        .byte $AA,$AA,$6A,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$2A,$FF,$2B,$40,$FF,$FF
+        .byte $FF,$FF,$FF,$FF,$FF,$00,$FF,$01,$FF,$EA,$EA,$D5,$FF,$FF,$FF,$01
+        .byte $D5,$D5,$40,$FF,$FF,$D5,$01,$40,$7E,$3F,$7E,$3F,$7E,$3F,$00,$D7
+        .byte $D7,$D5,$D5,$2A,$2A,$AA,$FF,$FF,$93,$E8,$FF,$FF,$D5,$00,$00,$00
+        .byte $7A,$FF,$2F,$00,$7E,$FF,$3F,$00,$00,$00,$00,$00,$49,$00,$00,$00
+        .byte $00,$16,$08,$34,$08,$40,$01,$00,$00,$01,$40,$20,$00,$00,$08,$00
+        .byte $04,$08,$10,$40,$02,$10,$04,$02,$08,$04,$00,$01,$20,$08,$04,$01
+        .byte $10,$10,$02,$08,$10,$04,$40,$00,$04,$10,$02,$00,$08,$00,$08,$04
+        .byte $01,$00,$20,$20,$00,$08,$10,$00,$FF,$FE,$BF,$9F,$F9,$AA,$AA,$EF
+        .byte $F3,$E6,$E6,$E6,$86,$FE,$E6,$E6,$E6,$9E
 tile_ev_r3:
-        .byte $00,$2A,$AA,$D5,$D5,$D5,$D5,$D5,$85,$00,$D8,$D5,$D5,$95,$00,$00
-        .byte $D4,$D5,$FF,$82,$00,$A8,$AA,$AA,$8A,$00,$00,$A8,$AA,$D5,$28,$2A
-        .byte $02,$D5,$D5,$2A,$2A,$FF,$AA,$2A,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA
-        .byte $00,$00,$2A,$2A,$AA,$2A,$2A,$AA,$A8,$AA,$0A,$2A,$AA,$A0,$A0,$82
-        .byte $00,$2A,$2A,$2A,$2A,$E0,$00,$00,$83,$8C,$B0,$98,$86,$00,$00,$E0
-        .byte $B0,$8C,$28,$00,$00,$00,$FF,$A8,$8A,$A0,$8A,$A0,$8A,$A0,$AA,$A0
-        .byte $AA,$AA,$82,$A8,$8A,$AA,$E6,$E6,$E6,$9E,$86,$EE,$E6,$E6,$BE,$00
-        .byte $83,$00,$86,$8C,$00,$86,$00,$8C,$B0,$E0,$00,$83,$83,$B0,$86,$83
-        .byte $98,$00,$83,$E0,$98,$8C,$00,$83,$B0,$00,$E0,$00,$E0,$B0,$00,$E0
-        .byte $00,$B0,$8C,$86,$E0,$E0,$8C,$E0,$00,$E0,$98,$00,$00,$E0,$86,$98
-        .byte $B0,$00,$E0,$8C,$2A,$2A,$2A,$2A,$0A,$2A,$28,$2A,$0A,$2A,$2A,$AA
-        .byte $AA,$AA,$AA,$00,$00,$00,$00,$80,$80,$80,$FF,$FF,$FF,$00,$00,$9C
-        .byte $DF,$9C,$00,$00,$8F,$FB,$D8,$00,$00,$86,$98,$E0,$2A,$22,$28,$2A
-        .byte $2A,$2A,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$2A,$83,$F8,$28,$D4,$FF
-        .byte $FF,$FF,$FF,$FF,$FF,$95,$D5,$D5,$D5,$FF,$D4,$95,$D5,$D5,$D5,$D5
-        .byte $D5,$D5,$AF,$8A,$87,$F0,$A8,$FA
+        .byte $00,$2A,$2A,$2A,$00,$2A,$2A,$02,$2A,$2A,$2A,$2A,$2A,$22,$AA,$A8
+        .byte $AA,$AA,$0A,$28,$28,$2A,$2A,$00,$2A,$A0,$80,$82,$00,$A8,$8A,$A0
+        .byte $8A,$A0,$8A,$80,$AA,$A0,$AA,$AA,$82,$A8,$8A,$28,$28,$FF,$7E,$2A
+        .byte $D5,$D5,$D5,$D5,$00,$D4,$D5,$D5,$95,$D5,$D5,$85,$00,$D0,$00,$2A
+        .byte $2A,$2A,$28,$22,$0A,$2A,$2A,$28,$22,$0A,$7F,$7D,$7F,$5F,$7F,$7F
+        .byte $2A,$28,$0A,$2B,$2A,$D5,$D5,$D5,$D5,$D5,$D5,$28,$2A,$0A,$2A,$AA
+        .byte $AA,$AA,$2A,$AA,$AA,$AA,$AA,$FF,$AA,$28,$2A,$0A,$2A,$00,$A8,$AA
+        .byte $AA,$8A,$FF,$AA,$82,$00,$A0,$00,$00,$00,$00,$FF,$FF,$FF,$FF,$D4
+        .byte $D5,$D5,$95,$FF,$FF,$FF,$D4,$95,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$D5
+        .byte $D5,$D5,$D5,$2A,$2A,$AA,$81,$C0,$81,$C0,$FF,$FF,$D5,$AA,$AA,$AA
+        .byte $1C,$5D,$1C,$AA,$FF,$FF,$FF,$00,$00,$00,$00,$02,$08,$20,$00,$00
+        .byte $00,$05,$2A,$50,$08,$00,$00,$00,$00,$00,$00,$10,$00,$00,$04,$00
+        .byte $02,$04,$10,$20,$01,$10,$02,$01,$08,$04,$00,$01,$20,$08,$04,$01
+        .byte $10,$10,$02,$08,$10,$04,$40,$00,$04,$20,$04,$00,$08,$00,$10,$04
+        .byte $02,$00,$40,$40,$00,$10,$20,$00,$9F,$AA,$AA,$AF,$FA,$82,$A0,$EA
+        .byte $EB,$BE,$E6,$BC,$86,$F6,$E6,$BE,$BE,$8E
 tile_ev_r4:
-        .byte $00,$2A,$AA,$D5,$D5,$AA,$AA,$AA,$00,$00,$00,$AA,$AA,$82,$00,$00
-        .byte $A0,$AA,$FF,$00,$00,$00,$FF,$FF,$87,$00,$00,$F0,$FF,$AA,$2A,$2A
-        .byte $2A,$AA,$2A,$2A,$2A,$FF,$2A,$2A,$FF,$FF,$28,$0A,$FF,$AA,$FF,$FF
-        .byte $00,$00,$2A,$2A,$AA,$2A,$2A,$AA,$A8,$2A,$A0,$A2,$AA,$A0,$A2,$82
-        .byte $00,$0A,$20,$2A,$2A,$E0,$00,$00,$83,$8C,$B0,$98,$86,$00,$00,$E0
-        .byte $B0,$8C,$2A,$AA,$AA,$00,$AA,$A8,$8A,$A2,$8A,$A0,$8A,$A0,$AA,$A0
-        .byte $AA,$AA,$82,$A8,$8A,$2A,$E6,$BE,$E6,$8E,$86,$FE,$E6,$E6,$9C,$E0
-        .byte $00,$00,$83,$86,$00,$83,$00,$86,$98,$E0,$00,$00,$00,$98,$86,$83
-        .byte $98,$00,$83,$E0,$98,$86,$E0,$00,$B0,$83,$00,$00,$E0,$E0,$00,$E0
-        .byte $00,$E0,$98,$86,$00,$00,$98,$E0,$00,$E0,$98,$00,$00,$E0,$86,$98
-        .byte $E0,$83,$00,$8C,$2A,$22,$22,$2A,$22,$2A,$28,$2A,$0A,$2A,$2A,$AA
-        .byte $AA,$AA,$AA,$00,$FF,$E3,$DF,$FF,$FB,$DF,$DF,$9F,$DC,$8C,$B0,$9B
-        .byte $98,$EC,$00,$00,$00,$98,$00,$00,$00,$98,$98,$98,$2A,$2A,$2A,$2A
-        .byte $2A,$2A,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$2A,$B8,$F8,$2A,$D5,$FF
-        .byte $FF,$FF,$FF,$FF,$FF,$D5,$D5,$D5,$D5,$FF,$D5,$D5,$88,$88,$D5,$D5
-        .byte $D5,$D5,$AF,$FA,$83,$E0,$AF,$FA
+        .byte $00,$2A,$2A,$02,$00,$20,$2A,$02,$28,$2A,$22,$2A,$2A,$02,$08,$A0
+        .byte $AA,$AA,$80,$A2,$28,$2A,$2A,$00,$2A,$A0,$80,$82,$00,$A0,$8A,$A2
+        .byte $8A,$A0,$8A,$80,$AA,$A0,$AA,$AA,$82,$A8,$8A,$2A,$2A,$FF,$3F,$2A
+        .byte $D5,$D5,$AA,$AA,$00,$A0,$AA,$AA,$82,$AA,$AA,$00,$00,$00,$00,$7F
+        .byte $7F,$77,$77,$7F,$77,$7F,$7F,$77,$7F,$77,$2A,$28,$2A,$0A,$2A,$2A
+        .byte $2A,$28,$0A,$6A,$2A,$0A,$AA,$AA,$28,$AA,$AA,$2A,$2A,$2A,$2A,$AA
+        .byte $FF,$FF,$2A,$7A,$FF,$FF,$2F,$FF,$FF,$2A,$2A,$2A,$2A,$00,$70,$FF
+        .byte $FF,$07,$FF,$FF,$00,$00,$00,$00,$AA,$AA,$00,$AA,$FF,$FF,$FF,$D5
+        .byte $D5,$D5,$D5,$FF,$FF,$FF,$D5,$D5,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$D7
+        .byte $D7,$D5,$D5,$2A,$2A,$AA,$81,$C0,$D5,$CA,$FF,$FF,$D5,$AA,$AA,$AA
+        .byte $19,$08,$4C,$AA,$1D,$5D,$5C,$00,$7D,$49,$5F,$08,$08,$08,$75,$41
+        .byte $57,$00,$08,$00,$08,$00,$00,$00,$00,$10,$04,$10,$40,$00,$02,$00
+        .byte $01,$02,$08,$20,$00,$08,$02,$01,$08,$04,$00,$01,$20,$08,$02,$00
+        .byte $10,$10,$02,$08,$20,$04,$40,$00,$08,$20,$04,$00,$08,$00,$20,$08
+        .byte $02,$01,$00,$00,$00,$20,$40,$00,$AF,$AA,$EA,$EB,$EB,$AA,$AA,$FA
+        .byte $AF,$E6,$FE,$98,$86,$E6,$E6,$86,$B6,$9E
 tile_ev_r5:
-        .byte $00,$2A,$AA,$D5,$D5,$D5,$D5,$8A,$00,$00,$00,$A8,$AA,$00,$00,$00
-        .byte $00,$AA,$8F,$00,$00,$00,$F8,$FF,$00,$00,$00,$00,$FF,$AA,$2A,$2A
-        .byte $2A,$AA,$2A,$2A,$2A,$2F,$2A,$2A,$7A,$FF,$2A,$2A,$FF,$AA,$AA,$AA
-        .byte $00,$00,$2A,$2A,$AA,$AA,$2A,$A8,$A0,$2A,$A0,$AA,$AA,$A0,$A2,$82
-        .byte $00,$02,$20,$2A,$2A,$B0,$00,$E0,$00,$8C,$98,$98,$8C,$00,$83,$00
-        .byte $B0,$98,$2A,$AA,$AA,$D5,$AA,$A8,$8A,$A2,$8A,$A0,$8A,$A0,$AA,$A0
-        .byte $AA,$A8,$82,$A8,$8A,$2A,$FE,$E6,$E6,$9E,$86,$FE,$BE,$9E,$98,$E0
-        .byte $00,$00,$83,$83,$E0,$00,$00,$86,$98,$B0,$00,$00,$00,$98,$83,$00
-        .byte $8C,$00,$83,$E0,$98,$86,$E0,$00,$98,$86,$00,$00,$E0,$E0,$83,$00
-        .byte $00,$E0,$98,$8C,$00,$00,$98,$E0,$83,$00,$B0,$00,$00,$E0,$86,$98
-        .byte $E0,$83,$00,$98,$2A,$22,$22,$2A,$22,$2A,$28,$2A,$0A,$2A,$2A,$AA
-        .byte $AA,$AA,$AA,$00,$FC,$F7,$9F,$FE,$FF,$BF,$9C,$8F,$D8,$00,$00,$8C
-        .byte $98,$B0,$00,$00,$00,$98,$00,$00,$00,$83,$98,$E0,$2A,$2A,$2A,$2A
-        .byte $2A,$2A,$FF,$FF,$BF,$7F,$7F,$FF,$BF,$FF,$28,$B6,$F0,$2A,$D5,$FF
-        .byte $FF,$FF,$FF,$FF,$00,$D5,$D5,$D5,$D5,$98,$D5,$D5,$8B,$E8,$FF,$FF
-        .byte $D5,$D5,$AF,$FA,$80,$80,$AF,$FA
+        .byte $00,$2A,$2A,$02,$00,$20,$2A,$02,$28,$28,$22,$22,$28,$0A,$A8,$A0
+        .byte $AA,$AA,$80,$A2,$2A,$2A,$2A,$00,$2A,$A0,$A2,$82,$00,$A0,$8A,$A2
+        .byte $8A,$A0,$8A,$80,$AA,$A0,$AA,$A8,$82,$A8,$8A,$2A,$2A,$FF,$2F,$2A
+        .byte $D5,$D5,$D5,$D5,$00,$00,$AA,$AA,$00,$8A,$A8,$00,$00,$00,$00,$2A
+        .byte $2A,$22,$22,$2A,$22,$2A,$2A,$22,$2A,$22,$2A,$28,$2A,$0A,$2A,$2A
+        .byte $2A,$28,$0A,$7A,$2A,$2A,$AA,$AA,$2A,$20,$02,$2A,$2A,$2A,$2A,$AA
+        .byte $AA,$AA,$2A,$2A,$FF,$FF,$2A,$2F,$7A,$2A,$2A,$2A,$2A,$00,$00,$FF
+        .byte $FF,$00,$0F,$78,$00,$00,$00,$00,$AA,$AA,$D5,$AA,$FF,$FF,$00,$D5
+        .byte $D5,$D5,$D5,$FF,$FF,$FF,$D5,$D5,$FE,$BF,$00,$00,$FF,$BF,$FF,$D5
+        .byte $D5,$D5,$D5,$2A,$2A,$AA,$93,$E8,$81,$C0,$FF,$08,$D5,$AA,$AA,$AA
+        .byte $04,$08,$10,$AA,$05,$1C,$50,$00,$7E,$FF,$3F,$01,$08,$40,$7C,$77
+        .byte $1F,$00,$08,$00,$08,$00,$00,$00,$00,$00,$00,$08,$20,$00,$01,$60
+        .byte $00,$02,$08,$10,$00,$08,$01,$00,$04,$04,$00,$01,$20,$08,$02,$00
+        .byte $08,$10,$02,$08,$20,$08,$00,$01,$08,$40,$08,$01,$10,$00,$20,$08
+        .byte $04,$02,$00,$00,$00,$40,$00,$03,$AA,$AA,$FA,$FA,$AF,$8A,$A8,$EA
+        .byte $AF,$E6,$E6,$98,$86,$E6,$E6,$86,$E6,$B6
 tile_ev_r6:
-        .byte $00,$2A,$AA,$D5,$D5,$D5,$AA,$82,$00,$00,$00,$A0,$8A,$00,$00,$00
-        .byte $00,$A8,$87,$00,$00,$00,$F0,$9F,$00,$00,$00,$00,$FC,$2A,$2A,$2A
-        .byte $2A,$AA,$2A,$2A,$2A,$28,$2A,$2A,$0A,$27,$2A,$2A,$72,$AA,$AA,$FF
-        .byte $00,$00,$2A,$2A,$AA,$AA,$2A,$A8,$A0,$2A,$A0,$AA,$AA,$A0,$AA,$82
-        .byte $00,$02,$20,$2A,$2A,$B0,$00,$E0,$00,$86,$98,$98,$8C,$00,$83,$00
-        .byte $E0,$98,$2A,$AA,$AA,$D5,$AA,$A8,$8A,$AA,$8A,$A0,$AA,$A0,$AA,$A0
-        .byte $AA,$A8,$8A,$AA,$AA,$2A,$E6,$E6,$B6,$BE,$86,$F6,$86,$B6,$98,$B0
-        .byte $00,$E0,$00,$00,$B0,$00,$00,$83,$8C,$98,$00,$00,$00,$98,$83,$00
-        .byte $8C,$00,$00,$B0,$98,$86,$E0,$00,$00,$8C,$00,$83,$00,$00,$8C,$00
-        .byte $00,$E0,$B0,$98,$00,$00,$98,$E0,$83,$00,$B0,$00,$83,$00,$8C,$98
-        .byte $E0,$83,$00,$00,$2A,$22,$22,$2A,$22,$2A,$28,$2A,$0A,$2A,$2A,$00
-        .byte $00,$00,$00,$00,$FE,$FF,$BF,$FB,$FF,$EF,$98,$B6,$B6,$E0,$83,$00
-        .byte $FB,$00,$00,$00,$E0,$98,$83,$00,$00,$00,$98,$00,$2A,$2A,$2A,$2A
-        .byte $2A,$2A,$FF,$FD,$DF,$7A,$2F,$FF,$AF,$FF,$2A,$F6,$F0,$2A,$D7,$FF
-        .byte $FF,$FF,$FF,$00,$00,$F5,$D5,$D5,$D5,$98,$D7,$F5,$BA,$AE,$FF,$FF
-        .byte $D5,$D5,$A7,$F2,$80,$80,$A7,$F2
+        .byte $00,$2A,$2A,$02,$00,$20,$28,$AA,$AA,$28,$22,$22,$20,$0A,$A8,$A0
+        .byte $AA,$AA,$A0,$AA,$2A,$2A,$2A,$00,$2A,$A0,$AA,$82,$00,$A0,$8A,$AA
+        .byte $8A,$80,$AA,$80,$AA,$80,$AA,$A8,$8A,$AA,$AA,$2A,$2A,$FF,$6B,$2A
+        .byte $D5,$D5,$D5,$AA,$00,$00,$A8,$8A,$00,$82,$A0,$00,$00,$00,$00,$2A
+        .byte $2A,$22,$22,$2A,$22,$2A,$2A,$22,$2A,$22,$2A,$28,$2A,$0A,$2A,$2A
+        .byte $2A,$28,$0A,$3E,$2A,$2A,$AA,$AA,$2A,$28,$0A,$2A,$2A,$2A,$2A,$AA
+        .byte $AA,$FF,$2A,$2A,$7E,$3F,$2A,$2F,$7A,$2A,$2A,$2A,$2A,$00,$00,$7C
+        .byte $1F,$00,$07,$70,$00,$00,$00,$00,$AA,$AA,$D5,$AA,$FF,$00,$00,$CF
+        .byte $D5,$D5,$F9,$FF,$FF,$FF,$D7,$F5,$F9,$CF,$02,$20,$FF,$AF,$FF,$D7
+        .byte $D7,$D5,$D5,$2B,$6A,$AA,$97,$F2,$FF,$FF,$FF,$08,$D5,$00,$00,$00
+        .byte $00,$49,$00,$00,$16,$08,$34,$00,$7A,$FF,$2F,$00,$08,$00,$7E,$FF
+        .byte $3F,$40,$08,$01,$08,$00,$00,$00,$00,$01,$20,$08,$10,$40,$00,$10
+        .byte $00,$01,$04,$08,$00,$08,$01,$00,$04,$02,$40,$00,$10,$08,$02,$00
+        .byte $00,$20,$04,$08,$20,$00,$00,$01,$08,$40,$08,$01,$10,$00,$40,$10
+        .byte $08,$04,$00,$00,$01,$00,$00,$04,$83,$80,$C0,$EA,$AB,$83,$E0,$FA
+        .byte $AB,$BE,$E6,$98,$FE,$E6,$BE,$86,$E6,$E6
 tile_ev_r7:
-        .byte $00,$2A,$AA,$D5,$AA,$D5,$D5,$00,$00,$00,$00,$00,$82,$00,$00,$00
-        .byte $00,$A0,$00,$00,$00,$00,$00,$87,$00,$00,$00,$00,$F0,$2A,$2A,$2A
-        .byte $2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$28,$2A,$2A,$0A,$FF,$AA,$AA
-        .byte $00,$00,$28,$AA,$AA,$AA,$0A,$A8,$A0,$22,$AA,$AA,$AA,$A0,$AA,$82
-        .byte $00,$00,$00,$2A,$02,$98,$00,$E0,$00,$86,$98,$98,$98,$00,$83,$00
-        .byte $E0,$98,$2A,$00,$00,$D5,$00,$A8,$8A,$AA,$8A,$00,$AA,$A0,$AA,$A0
-        .byte $AA,$A8,$8A,$AA,$AA,$2A,$E6,$BE,$9E,$F6,$FE,$E6,$86,$E6,$98,$98
-        .byte $00,$E0,$00,$00,$8C,$00,$E0,$00,$8C,$98,$00,$00,$00,$98,$00,$00
-        .byte $86,$00,$00,$B0,$98,$86,$E0,$00,$00,$98,$00,$86,$00,$00,$98,$00
-        .byte $83,$00,$B0,$98,$00,$00,$98,$00,$86,$00,$E0,$00,$83,$00,$8C,$98
-        .byte $E0,$86,$00,$00,$22,$2A,$2A,$2A,$28,$2A,$28,$2A,$0A,$2A,$2A,$00
-        .byte $87,$E3,$F0,$AA,$FF,$FF,$FF,$9C,$DF,$9C,$FB,$8F,$D8,$00,$00,$86
-        .byte $98,$E0,$00,$00,$00,$98,$00,$00,$00,$00,$98,$00,$2A,$2A,$0A,$2A
-        .byte $2A,$2A,$FF,$D5,$D5,$2A,$2A,$AA,$AA,$FF,$2A,$FE,$F0,$2A,$FF,$FF
-        .byte $FF,$FF,$00,$00,$D5,$FF,$D5,$D5,$D5,$D5,$FF,$FF,$8B,$E8,$FF,$FF
-        .byte $D5,$FF,$BF,$FE,$86,$86,$BF,$FE
-; Odd tiles scanline 0
+        .byte $00,$2A,$2A,$00,$00,$00,$28,$AA,$AA,$28,$28,$22,$22,$0A,$A8,$80
+        .byte $AA,$AA,$AA,$AA,$22,$20,$0A,$00,$02,$A0,$AA,$80,$00,$A0,$8A,$AA
+        .byte $8A,$00,$AA,$80,$AA,$80,$AA,$A8,$8A,$AA,$AA,$2A,$2A,$FF,$2A,$2A
+        .byte $D5,$AA,$D5,$D5,$00,$00,$A0,$82,$00,$00,$00,$00,$00,$00,$00,$7F
+        .byte $77,$7F,$7F,$7F,$7D,$7F,$7F,$5F,$7F,$7F,$2A,$28,$2A,$0A,$2A,$2A
+        .byte $2A,$28,$0A,$7F,$2A,$2A,$0A,$28,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$FF
+        .byte $AA,$AA,$2A,$2A,$7A,$2F,$2A,$2A,$2A,$2A,$2A,$2A,$2A,$00,$00,$70
+        .byte $07,$00,$00,$00,$00,$00,$00,$00,$00,$00,$D5,$00,$00,$00,$D5,$FF
+        .byte $D5,$D5,$FF,$FF,$FF,$FF,$FF,$FF,$D5,$D5,$2A,$2A,$AA,$AA,$FF,$D5
+        .byte $FF,$D7,$F5,$2F,$7A,$AF,$CF,$FA,$FF,$FF,$08,$C9,$D5,$07,$6B,$70
+        .byte $02,$08,$20,$00,$05,$2A,$50,$AA,$1C,$5D,$1C,$00,$08,$00,$FF,$FF
+        .byte $FF,$00,$08,$00,$08,$00,$00,$00,$00,$00,$00,$08,$08,$20,$00,$0C
+        .byte $00,$00,$04,$08,$00,$08,$00,$00,$02,$02,$40,$00,$10,$08,$02,$00
+        .byte $00,$20,$04,$08,$20,$00,$00,$01,$08,$00,$08,$02,$20,$00,$00,$10
+        .byte $08,$08,$00,$00,$02,$00,$00,$18,$FF,$FF,$FF,$AA,$AA,$FF,$FF,$AA
+        .byte $AA,$80,$80,$80,$80,$80,$80,$80,$80,$80
 tile_od_r0:
-        .byte $00,$55,$D5,$AA,$AA,$AA,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5
-        .byte $D5,$D5,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$D5,$D5,$D5
-        .byte $D5,$D5,$D5,$D5,$D5,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$D5,$D5,$FF
-        .byte $45,$55,$55,$55,$55,$55,$D5,$55,$D5,$55,$55,$D5,$D5,$90,$C0,$D5
-        .byte $95,$55,$55,$00,$55,$00,$83,$00,$86,$98,$E0,$98,$00,$E0,$00,$E0
-        .byte $98,$83,$01,$FF,$D5,$D5,$AA,$D5,$95,$D0,$85,$D4,$95,$00,$95,$C0
-        .byte $D5,$D5,$81,$D0,$85,$D5,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $8C,$00,$98,$B0,$00,$98,$00,$98,$E0,$00,$86,$8C,$98,$E0,$98,$8C
-        .byte $E0,$83,$86,$E0,$B0,$98,$00,$83,$E0,$00,$B0,$00,$98,$8C,$00,$8C
-        .byte $00,$98,$83,$00,$B0,$98,$86,$98,$00,$B0,$86,$E0,$00,$E0,$83,$8C
-        .byte $98,$00,$E0,$86,$55,$55,$55,$55,$55,$54,$55,$55,$55,$55,$54,$00
-        .byte $00,$00,$00,$00,$D5,$D5,$D5,$D5,$D5,$D5,$E3,$FF,$DF,$00,$00,$FF
-        .byte $FB,$DF,$98,$98,$9F,$DF,$DC,$8C,$B0,$9B,$98,$EC,$55,$55,$55,$15
-        .byte $55,$15,$00,$00,$00,$00,$00,$00,$00,$FF,$74,$FF,$FF,$7F,$FF,$AA
-        .byte $AA,$AA,$FF,$FF,$FF,$FF,$00,$00,$9C,$FF,$FF,$FF,$FF,$FF,$D7,$F5
-        .byte $FF,$AA,$CF,$E4,$FF,$FF,$93,$F9
+        .byte $00,$00,$55,$55,$45,$55,$55,$55,$55,$55,$55,$55,$55,$55,$15,$50
+        .byte $D5,$D5,$54,$50,$51,$55,$55,$55,$D5,$90,$C0,$D5,$95,$D5,$95,$D0
+        .byte $85,$D4,$95,$00,$95,$C0,$D5,$D5,$81,$D0,$85,$00,$D5,$FF,$7D,$7F
+        .byte $AA,$AA,$AA,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$7F
+        .byte $7F,$7F,$7F,$7D,$7D,$7C,$1F,$5F,$5F,$7F,$55,$55,$55,$55,$55,$55
+        .byte $7F,$7C,$1F,$57,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5
+        .byte $D5,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF
+        .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$D5,$D5,$AA,$FF,$FF,$FF,$FF
+        .byte $00,$00,$FF,$AA,$AA,$AA,$FF,$FF,$00,$00,$00,$00,$00,$00,$00,$FF
+        .byte $BA,$AA,$AA,$55,$55,$D5,$FF,$FF,$CF,$FA,$FF,$FF,$88,$00,$00,$00
+        .byte $7D,$49,$5F,$00,$75,$41,$57,$00,$D5,$D5,$D5,$19,$08,$4C,$D5,$D5
+        .byte $D5,$1D,$5D,$5C,$08,$04,$10,$08,$08,$00,$00,$40,$00,$00,$10,$00
+        .byte $18,$08,$40,$00,$08,$20,$08,$04,$20,$08,$00,$02,$40,$10,$08,$01
+        .byte $20,$08,$01,$04,$08,$02,$20,$00,$02,$08,$01,$00,$02,$40,$08,$01
+        .byte $00,$00,$08,$10,$00,$04,$0C,$00,$FF,$FF,$FF,$FF,$FF,$F5,$D7,$FF
+        .byte $FF,$BE,$98,$E6,$86,$E6,$BE,$BE,$BE,$E6
 tile_od_r1:
-        .byte $00,$55,$D5,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$8B,$E8
-        .byte $AA,$AA,$FF,$FF,$D5,$FF,$D5,$D5,$D5,$85,$D0,$D5,$D5,$AA,$AA,$AA
-        .byte $AA,$AA,$AA,$57,$75,$FF,$FF,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5
-        .byte $44,$01,$55,$55,$55,$55,$D5,$55,$D5,$55,$55,$55,$D5,$D0,$C0,$D5
-        .byte $85,$55,$55,$00,$55,$00,$83,$00,$86,$8C,$E0,$98,$00,$E0,$00,$E0
-        .byte $B0,$86,$14,$FF,$D5,$D5,$AA,$D4,$95,$D0,$85,$D0,$95,$C0,$95,$C0
-        .byte $D5,$D5,$81,$D0,$85,$D5,$98,$BE,$9E,$E6,$86,$E6,$BE,$BE,$B6,$00
-        .byte $86,$00,$98,$98,$00,$98,$00,$98,$E0,$00,$83,$8C,$8C,$E0,$8C,$86
-        .byte $B0,$00,$86,$E0,$B0,$8C,$00,$83,$E0,$00,$E0,$00,$98,$98,$00,$98
-        .byte $00,$98,$86,$00,$B0,$B0,$86,$B0,$00,$E0,$8C,$00,$00,$E0,$83,$8C
-        .byte $B0,$00,$E0,$86,$55,$55,$55,$55,$55,$54,$55,$55,$55,$55,$54,$00
-        .byte $00,$00,$00,$00,$D5,$D5,$D5,$D5,$D5,$D5,$F7,$FC,$9F,$00,$00,$FE
-        .byte $FF,$BF,$83,$E0,$8F,$9C,$D8,$00,$00,$8C,$98,$B0,$55,$55,$55,$15
-        .byte $55,$15,$00,$F8,$8F,$F8,$8F,$F8,$8F,$FF,$17,$8F,$FF,$14,$8F,$FF
-        .byte $AA,$AA,$FF,$FF,$FF,$F8,$00,$AA,$AA,$FF,$87,$F0,$FF,$FF,$D7,$F5
-        .byte $AA,$AA,$93,$FD,$8F,$F8,$DF,$E4
+        .byte $00,$00,$55,$55,$44,$55,$55,$55,$55,$55,$55,$55,$55,$55,$14,$44
+        .byte $D5,$D5,$55,$50,$51,$55,$55,$01,$D5,$D0,$C0,$D5,$85,$D4,$95,$D0
+        .byte $85,$D0,$95,$C0,$95,$C0,$D5,$D5,$81,$D0,$85,$14,$D5,$FF,$7F,$57
+        .byte $AA,$AA,$AA,$AA,$A8,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$8A,$55
+        .byte $55,$55,$55,$55,$55,$54,$15,$55,$55,$55,$55,$55,$55,$55,$55,$55
+        .byte $55,$54,$15,$55,$05,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$AA,$50,$D5
+        .byte $D5,$D5,$05,$D5,$D5,$D5,$D5,$FF,$D5,$FF,$D5,$FF,$50,$D0,$D5,$D5
+        .byte $D5,$D5,$FF,$D5,$FF,$D5,$FF,$85,$FF,$D5,$D5,$AA,$FF,$FF,$FF,$0F
+        .byte $00,$AA,$78,$FF,$AA,$AA,$07,$70,$78,$0F,$78,$0F,$78,$0F,$00,$AA
+        .byte $AA,$AA,$AA,$55,$55,$D5,$81,$C0,$97,$F2,$FF,$FF,$AA,$00,$00,$00
+        .byte $7E,$FF,$3F,$00,$7C,$77,$1F,$00,$D5,$D5,$D5,$04,$08,$10,$D5,$D5
+        .byte $D5,$05,$1C,$50,$08,$00,$00,$01,$40,$00,$00,$20,$00,$00,$08,$00
+        .byte $08,$08,$20,$00,$04,$20,$04,$02,$10,$04,$00,$02,$40,$10,$04,$01
+        .byte $20,$10,$01,$04,$10,$02,$20,$00,$02,$10,$02,$00,$04,$40,$08,$02
+        .byte $00,$00,$10,$20,$00,$08,$08,$00,$FF,$83,$F0,$DF,$FE,$F5,$DF,$BF
+        .byte $FD,$E6,$BC,$E6,$86,$EE,$E6,$E6,$E6,$B6
 tile_od_r2:
-        .byte $00,$55,$D5,$AA,$AA,$AA,$AA,$D5,$D5,$00,$D5,$D5,$D5,$D5,$81,$C0
-        .byte $D5,$D5,$FF,$FF,$00,$FF,$FF,$FF,$FF,$83,$E0,$FF,$FF,$D5,$D5,$55
-        .byte $D5,$D5,$D5,$55,$55,$FF,$FF,$55,$FF,$FF,$FF,$FF,$FF,$D5,$D5,$D5
-        .byte $00,$00,$55,$55,$55,$55,$D5,$D5,$55,$55,$55,$55,$D5,$D0,$C0,$D5
-        .byte $00,$55,$55,$10,$55,$E0,$00,$00,$83,$8C,$E0,$98,$83,$00,$00,$E0
-        .byte $B0,$86,$04,$FF,$D5,$D5,$AA,$D4,$85,$D0,$95,$D0,$95,$C0,$95,$C0
-        .byte $D5,$D4,$81,$D0,$85,$D5,$BC,$E6,$B6,$B6,$86,$EE,$E6,$E6,$B6,$00
-        .byte $86,$00,$8C,$98,$00,$8C,$00,$98,$B0,$E0,$00,$86,$86,$B0,$8C,$86
-        .byte $98,$00,$83,$E0,$98,$8C,$00,$83,$B0,$00,$E0,$00,$B0,$98,$00,$B0
-        .byte $00,$98,$8C,$83,$E0,$E0,$8C,$B0,$00,$E0,$98,$00,$00,$E0,$86,$98
-        .byte $B0,$00,$E0,$8C,$55,$55,$54,$55,$55,$55,$55,$55,$55,$55,$54,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$FF,$FE,$BF,$E0,$83,$FB
-        .byte $FF,$EF,$00,$00,$B6,$98,$B6,$E0,$83,$00,$FB,$00,$15,$55,$55,$55
-        .byte $55,$15,$00,$FE,$BF,$FE,$BF,$FE,$BF,$FF,$53,$87,$FC,$54,$83,$FF
-        .byte $FF,$AA,$FF,$FF,$FF,$E0,$AA,$AA,$AA,$FF,$83,$E0,$FE,$BF,$FE,$BF
-        .byte $AA,$AA,$DF,$F5,$87,$F0,$D7,$FD
+        .byte $00,$10,$55,$55,$00,$55,$55,$55,$55,$55,$55,$55,$55,$55,$14,$45
+        .byte $D5,$D5,$55,$50,$51,$55,$55,$00,$05,$D0,$C0,$D5,$00,$D4,$85,$D0
+        .byte $95,$D0,$95,$C0,$95,$C0,$D5,$D4,$81,$D0,$85,$04,$04,$FF,$57,$55
+        .byte $AA,$AA,$AA,$AA,$C0,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$00,$D5,$81,$7F
+        .byte $7F,$7F,$7C,$77,$5F,$7F,$7F,$7D,$77,$1F,$55,$55,$55,$55,$55,$55
+        .byte $55,$54,$15,$7D,$15,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$55,$D5,$54,$D5
+        .byte $D5,$D5,$55,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$55,$FF,$55,$40,$FF,$FF
+        .byte $FF,$FF,$FF,$FF,$FF,$00,$FF,$01,$FF,$D5,$D5,$AA,$FF,$FF,$FF,$01
+        .byte $AA,$AA,$40,$FF,$FF,$AA,$01,$40,$7E,$3F,$7E,$3F,$7E,$3F,$00,$BA
+        .byte $BA,$AA,$AA,$55,$55,$D5,$FF,$FF,$93,$E8,$FF,$FF,$AA,$00,$00,$00
+        .byte $7A,$FF,$2F,$00,$7E,$FF,$3F,$00,$00,$00,$00,$00,$49,$00,$00,$00
+        .byte $00,$16,$08,$34,$08,$40,$01,$00,$00,$01,$40,$20,$00,$00,$08,$00
+        .byte $04,$08,$10,$40,$02,$10,$04,$02,$08,$04,$00,$01,$20,$08,$04,$01
+        .byte $10,$10,$02,$08,$10,$04,$40,$00,$04,$10,$02,$00,$08,$00,$08,$04
+        .byte $01,$00,$20,$20,$00,$08,$10,$00,$FF,$FE,$BF,$9F,$FC,$D5,$D5,$9F
+        .byte $F9,$E6,$E6,$E6,$86,$FE,$E6,$E6,$E6,$9E
 tile_od_r3:
-        .byte $00,$55,$D5,$AA,$AA,$AA,$AA,$AA,$87,$00,$E8,$AA,$AA,$9B,$00,$00
-        .byte $EC,$AA,$FF,$85,$00,$D0,$D5,$D5,$95,$00,$00,$D4,$D5,$AA,$50,$55
-        .byte $05,$AA,$EB,$55,$55,$FF,$D5,$55,$D5,$D5,$D5,$D5,$D5,$D5,$D5,$D5
-        .byte $00,$00,$55,$55,$D5,$55,$55,$D5,$D0,$D5,$10,$55,$D5,$D0,$C0,$85
-        .byte $00,$15,$54,$15,$55,$E0,$00,$00,$83,$8C,$B0,$98,$86,$00,$00,$E0
-        .byte $B0,$8C,$01,$00,$00,$00,$FF,$D0,$85,$D0,$95,$C0,$95,$C0,$D5,$C0
-        .byte $D5,$D4,$85,$D0,$95,$D5,$E6,$E6,$E6,$9E,$86,$EE,$E6,$E6,$BE,$00
-        .byte $83,$00,$86,$8C,$00,$86,$00,$8C,$B0,$E0,$00,$83,$83,$B0,$86,$83
-        .byte $98,$00,$83,$E0,$98,$8C,$00,$83,$B0,$00,$E0,$00,$E0,$B0,$00,$E0
-        .byte $00,$B0,$8C,$86,$E0,$E0,$8C,$E0,$00,$E0,$98,$00,$00,$E0,$86,$98
-        .byte $B0,$00,$E0,$8C,$55,$55,$54,$55,$55,$55,$55,$55,$55,$55,$54,$D5
-        .byte $D5,$D5,$D5,$00,$00,$00,$00,$80,$80,$80,$FF,$FF,$FF,$00,$00,$9C
-        .byte $DF,$9C,$00,$00,$8F,$FB,$D8,$00,$00,$86,$98,$E0,$15,$55,$55,$55
-        .byte $55,$15,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$55,$83,$F8,$55,$A8,$FF
-        .byte $FF,$FF,$FF,$FF,$FF,$8A,$AA,$AA,$AA,$FF,$A8,$8A,$AB,$EA,$AA,$AA
-        .byte $AA,$AA,$D3,$F5,$87,$F0,$D7,$E5
+        .byte $00,$15,$55,$15,$00,$54,$55,$05,$54,$55,$44,$55,$55,$55,$D5,$D0
+        .byte $D5,$D5,$10,$50,$50,$55,$55,$00,$55,$D0,$C0,$85,$00,$D0,$85,$D0
+        .byte $95,$C0,$95,$C0,$D5,$C0,$D5,$D4,$85,$D0,$95,$01,$01,$FF,$57,$55
+        .byte $AA,$AA,$AA,$AA,$00,$A8,$AA,$AA,$8A,$AA,$AA,$82,$00,$A0,$00,$55
+        .byte $55,$55,$54,$55,$55,$55,$55,$55,$55,$15,$7F,$7D,$7F,$5F,$7F,$7F
+        .byte $55,$54,$15,$7D,$55,$AA,$AA,$AA,$AA,$AA,$AA,$50,$55,$05,$55,$D5
+        .byte $D5,$D5,$55,$D5,$D5,$D5,$D5,$FF,$D5,$50,$55,$05,$55,$00,$D4,$D5
+        .byte $D5,$95,$FF,$D5,$85,$00,$D0,$00,$00,$00,$00,$FF,$FF,$FF,$FF,$A8
+        .byte $AA,$AA,$8A,$FF,$FF,$FF,$A8,$8A,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$AA
+        .byte $AA,$AA,$AA,$55,$55,$D5,$81,$C0,$81,$C0,$FF,$FF,$AA,$D5,$D5,$D5
+        .byte $1C,$5D,$1C,$D5,$FF,$FF,$FF,$00,$00,$00,$00,$02,$08,$20,$00,$00
+        .byte $00,$05,$2A,$50,$08,$00,$00,$00,$00,$00,$00,$10,$00,$00,$04,$00
+        .byte $02,$04,$10,$20,$01,$10,$02,$01,$08,$04,$00,$01,$20,$08,$04,$01
+        .byte $10,$10,$02,$08,$10,$04,$40,$00,$04,$20,$04,$00,$08,$00,$10,$04
+        .byte $02,$00,$40,$40,$00,$10,$20,$00,$9F,$D5,$D5,$D7,$F5,$85,$D0,$F5
+        .byte $D7,$BE,$E6,$BC,$86,$F6,$E6,$BE,$BE,$8E
 tile_od_r4:
-        .byte $00,$55,$D5,$AA,$AA,$D5,$D5,$D5,$00,$00,$00,$D5,$D5,$85,$00,$00
-        .byte $D0,$D5,$FF,$00,$00,$00,$FF,$FF,$87,$00,$00,$F0,$FF,$D5,$55,$55
-        .byte $55,$D5,$55,$55,$55,$FF,$55,$55,$FF,$FF,$57,$75,$FF,$D5,$FF,$FF
-        .byte $00,$00,$55,$55,$D5,$55,$55,$D5,$D0,$55,$C0,$C1,$D5,$D0,$C1,$85
-        .byte $00,$15,$54,$55,$55,$E0,$00,$00,$83,$8C,$B0,$98,$86,$00,$00,$E0
-        .byte $B0,$8C,$40,$D5,$D5,$00,$D5,$D0,$85,$C5,$95,$C0,$95,$C0,$D5,$C0
-        .byte $95,$D4,$85,$D4,$95,$55,$E6,$BE,$E6,$8E,$86,$FE,$E6,$E6,$9C,$E0
-        .byte $00,$00,$83,$86,$00,$83,$00,$86,$98,$E0,$00,$00,$00,$98,$86,$83
-        .byte $98,$00,$83,$E0,$98,$86,$E0,$00,$B0,$83,$00,$00,$E0,$E0,$00,$E0
-        .byte $00,$E0,$98,$86,$00,$00,$98,$E0,$00,$E0,$98,$00,$00,$E0,$86,$98
-        .byte $E0,$83,$00,$8C,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$54,$D5
-        .byte $D5,$D5,$D5,$00,$FF,$E3,$DF,$FF,$FB,$DF,$DF,$9F,$DC,$8C,$B0,$9B
-        .byte $98,$EC,$00,$00,$00,$98,$00,$00,$00,$98,$98,$98,$55,$55,$55,$55
-        .byte $55,$15,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$55,$B8,$F8,$55,$AA,$FF
-        .byte $FF,$FF,$FF,$FF,$FF,$AA,$AA,$AA,$AA,$FF,$AA,$AA,$D7,$F5,$AB,$EA
-        .byte $AA,$AA,$D3,$E5,$83,$E0,$D3,$E5
+        .byte $00,$55,$55,$15,$00,$54,$55,$05,$54,$55,$44,$55,$54,$45,$11,$D0
+        .byte $D5,$D5,$C0,$C1,$50,$55,$55,$00,$55,$D0,$C1,$85,$00,$D0,$85,$C5
+        .byte $95,$C0,$95,$C0,$D5,$C0,$95,$D4,$85,$D4,$95,$40,$40,$FF,$55,$55
+        .byte $AA,$AA,$D5,$D5,$00,$D0,$D5,$D5,$85,$D5,$D5,$00,$00,$00,$00,$7F
+        .byte $7F,$77,$77,$7F,$77,$7F,$7F,$77,$7F,$77,$55,$55,$55,$55,$55,$55
+        .byte $55,$54,$15,$7F,$55,$05,$D5,$D5,$50,$D5,$D5,$55,$55,$55,$55,$D5
+        .byte $FF,$FF,$55,$75,$FF,$FF,$57,$FF,$FF,$55,$55,$55,$55,$00,$70,$FF
+        .byte $FF,$07,$FF,$FF,$00,$00,$00,$00,$DD,$DD,$00,$DD,$FF,$FF,$FF,$AA
+        .byte $AA,$AA,$AA,$FF,$FF,$FF,$AA,$AA,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$BA
+        .byte $BA,$AA,$AA,$55,$55,$D5,$81,$C0,$D5,$CA,$FF,$FF,$AA,$D5,$D5,$D5
+        .byte $19,$08,$4C,$D5,$1D,$5D,$5C,$00,$7D,$49,$5F,$08,$08,$08,$75,$41
+        .byte $57,$00,$08,$00,$08,$00,$00,$00,$00,$10,$04,$10,$40,$00,$02,$00
+        .byte $01,$02,$08,$20,$00,$08,$02,$01,$08,$04,$00,$01,$20,$08,$02,$00
+        .byte $10,$10,$02,$08,$20,$04,$40,$00,$08,$20,$04,$00,$08,$00,$20,$08
+        .byte $02,$01,$00,$00,$00,$20,$40,$00,$9F,$D5,$F5,$F5,$D7,$D5,$D5,$F5
+        .byte $DF,$E6,$FE,$98,$86,$E6,$E6,$86,$B6,$9E
 tile_od_r5:
-        .byte $00,$55,$D5,$AA,$AA,$AA,$AA,$85,$00,$00,$00,$D0,$D5,$00,$00,$00
-        .byte $00,$D5,$8F,$00,$00,$00,$F8,$FF,$00,$00,$00,$00,$FF,$D5,$55,$55
-        .byte $55,$D5,$55,$55,$55,$53,$55,$55,$65,$FF,$55,$55,$FF,$D5,$D5,$D5
-        .byte $00,$00,$55,$55,$D5,$D5,$15,$D4,$D0,$55,$C0,$D1,$95,$D0,$C5,$85
-        .byte $00,$05,$50,$55,$55,$B0,$00,$E0,$00,$8C,$98,$98,$8C,$00,$83,$00
-        .byte $B0,$98,$50,$D5,$D5,$AA,$D5,$D0,$85,$C5,$95,$C0,$95,$C0,$D5,$C0
-        .byte $95,$D4,$85,$D4,$95,$55,$FE,$E6,$E6,$9E,$86,$FE,$BE,$9E,$98,$E0
-        .byte $00,$00,$83,$83,$E0,$00,$00,$86,$98,$B0,$00,$00,$00,$98,$83,$00
-        .byte $8C,$00,$83,$E0,$98,$86,$E0,$00,$98,$86,$00,$00,$E0,$E0,$83,$00
-        .byte $00,$E0,$98,$8C,$00,$00,$98,$E0,$83,$00,$B0,$00,$00,$E0,$86,$98
-        .byte $E0,$83,$00,$98,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$54,$D5
-        .byte $D5,$D5,$D5,$00,$FC,$F7,$9F,$FE,$FF,$BF,$9C,$8F,$D8,$00,$00,$8C
-        .byte $98,$B0,$00,$00,$00,$98,$00,$00,$00,$83,$98,$E0,$55,$55,$55,$55
-        .byte $55,$15,$FF,$FF,$BF,$7F,$7F,$FF,$CF,$FF,$57,$B6,$F0,$55,$AB,$FF
-        .byte $FF,$FF,$FF,$FF,$00,$EA,$AA,$AA,$AA,$98,$AB,$EA,$D4,$95,$FF,$FF
-        .byte $AA,$AA,$D3,$E5,$80,$80,$D3,$E5
+        .byte $00,$55,$55,$05,$00,$50,$55,$05,$10,$14,$44,$55,$50,$45,$D4,$D0
+        .byte $D5,$95,$C0,$D1,$54,$55,$55,$00,$15,$D0,$C5,$85,$00,$D0,$85,$C5
+        .byte $95,$C0,$95,$C0,$D5,$C0,$95,$D4,$85,$D4,$95,$50,$50,$FF,$55,$55
+        .byte $AA,$AA,$AA,$AA,$00,$00,$D5,$D5,$00,$85,$D0,$00,$00,$00,$00,$55
+        .byte $55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55
+        .byte $55,$54,$15,$7F,$55,$55,$D5,$D5,$55,$50,$05,$55,$55,$55,$55,$D5
+        .byte $D5,$D5,$55,$55,$FF,$FF,$55,$5F,$7D,$55,$55,$55,$55,$00,$00,$FF
+        .byte $FF,$00,$0F,$78,$00,$00,$00,$00,$DD,$DD,$AA,$DD,$FF,$FF,$00,$A9
+        .byte $AA,$AA,$CA,$FF,$FF,$FF,$A9,$CA,$FE,$BF,$01,$40,$FF,$FF,$FF,$AA
+        .byte $AA,$AA,$AA,$55,$55,$D5,$93,$E8,$81,$C0,$FF,$08,$AA,$D5,$D5,$D5
+        .byte $04,$08,$10,$D5,$05,$1C,$50,$00,$7E,$FF,$3F,$01,$08,$40,$7C,$77
+        .byte $1F,$00,$08,$00,$08,$00,$00,$00,$00,$00,$00,$08,$20,$00,$01,$60
+        .byte $00,$02,$08,$10,$00,$08,$01,$00,$04,$04,$00,$01,$20,$08,$02,$00
+        .byte $08,$10,$02,$08,$20,$08,$00,$01,$08,$40,$08,$01,$10,$00,$20,$08
+        .byte $04,$02,$00,$00,$00,$40,$00,$03,$D5,$D5,$FD,$F5,$DF,$95,$D4,$F5
+        .byte $D7,$E6,$E6,$98,$86,$E6,$E6,$86,$E6,$B6
 tile_od_r6:
-        .byte $00,$55,$D5,$AA,$AA,$AA,$D5,$85,$00,$00,$00,$D0,$95,$00,$00,$00
-        .byte $00,$D4,$87,$00,$00,$00,$F0,$9F,$00,$00,$00,$00,$FC,$55,$55,$55
-        .byte $55,$D5,$55,$55,$55,$57,$55,$55,$75,$5F,$55,$55,$7D,$D5,$D5,$FF
-        .byte $00,$00,$51,$55,$D5,$D5,$15,$90,$C0,$55,$D0,$D5,$95,$D0,$C5,$81
-        .byte $00,$01,$40,$55,$45,$B0,$00,$E0,$00,$86,$98,$98,$8C,$00,$83,$00
-        .byte $E0,$98,$14,$D5,$D5,$AA,$D5,$D0,$85,$C5,$95,$C0,$95,$C0,$D5,$C0
-        .byte $95,$D4,$85,$D4,$95,$55,$E6,$E6,$B6,$BE,$86,$F6,$86,$B6,$98,$B0
-        .byte $00,$E0,$00,$00,$B0,$00,$00,$83,$8C,$98,$00,$00,$00,$98,$83,$00
-        .byte $8C,$00,$00,$B0,$98,$86,$E0,$00,$00,$8C,$00,$83,$00,$00,$8C,$00
-        .byte $00,$E0,$B0,$98,$00,$00,$98,$E0,$83,$00,$B0,$00,$83,$00,$8C,$98
-        .byte $E0,$83,$00,$00,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$54,$00
-        .byte $00,$00,$00,$00,$FE,$FF,$BF,$FB,$FF,$EF,$98,$B6,$B6,$E0,$83,$00
-        .byte $FB,$00,$00,$00,$E0,$98,$83,$00,$00,$00,$98,$00,$55,$55,$55,$55
-        .byte $55,$15,$FF,$FB,$AF,$65,$53,$FF,$D3,$FF,$55,$F6,$F0,$55,$AB,$FF
-        .byte $FF,$FF,$FF,$00,$00,$FA,$AA,$AA,$AA,$98,$AB,$FA,$C5,$D1,$FF,$FF
-        .byte $AA,$AA,$DF,$FD,$80,$80,$DF,$FD
+        .byte $00,$55,$55,$01,$00,$40,$50,$D5,$D5,$14,$50,$51,$51,$05,$90,$C0
+        .byte $D5,$95,$D0,$D5,$55,$51,$45,$00,$15,$D0,$C5,$81,$00,$D0,$85,$C5
+        .byte $95,$C0,$95,$C0,$D5,$C0,$95,$D4,$85,$D4,$95,$14,$14,$FF,$55,$55
+        .byte $AA,$AA,$AA,$D5,$00,$00,$D4,$95,$00,$85,$D0,$00,$00,$00,$00,$55
+        .byte $55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55
+        .byte $55,$54,$15,$7F,$55,$55,$D5,$D5,$55,$50,$05,$55,$55,$55,$55,$D5
+        .byte $D5,$FF,$55,$55,$7D,$5F,$55,$57,$75,$55,$55,$55,$55,$00,$00,$7C
+        .byte $1F,$00,$07,$70,$00,$00,$00,$00,$DD,$DD,$AA,$DD,$FF,$00,$00,$AF
+        .byte $AA,$AA,$FA,$FF,$FF,$FF,$A7,$F2,$FA,$AF,$05,$50,$FF,$DF,$FF,$BA
+        .byte $BA,$A9,$CA,$55,$55,$D5,$97,$F2,$FF,$FF,$FF,$08,$AA,$00,$00,$00
+        .byte $00,$49,$00,$00,$16,$08,$34,$00,$7A,$FF,$2F,$00,$08,$00,$7E,$FF
+        .byte $3F,$40,$08,$01,$08,$00,$00,$00,$00,$01,$20,$08,$10,$40,$00,$10
+        .byte $00,$01,$04,$08,$00,$08,$01,$00,$04,$02,$40,$00,$10,$08,$02,$00
+        .byte $00,$20,$04,$08,$20,$00,$00,$01,$08,$40,$08,$01,$10,$00,$40,$10
+        .byte $08,$04,$00,$00,$01,$00,$00,$04,$83,$80,$C0,$F5,$D7,$83,$E0,$D5
+        .byte $D7,$BE,$E6,$98,$FE,$E6,$BE,$86,$E6,$E6
 tile_od_r7:
-        .byte $00,$55,$D5,$AA,$D5,$AA,$AA,$00,$00,$00,$00,$00,$85,$00,$00,$00
-        .byte $00,$D0,$00,$00,$00,$00,$00,$87,$00,$00,$00,$00,$F0,$55,$55,$55
-        .byte $55,$55,$55,$55,$55,$55,$55,$55,$55,$57,$55,$55,$75,$FF,$D5,$D5
-        .byte $00,$00,$51,$D5,$D5,$D5,$11,$90,$C0,$44,$D4,$95,$95,$C0,$D5,$81
-        .byte $00,$00,$00,$55,$44,$98,$00,$E0,$00,$86,$98,$98,$98,$00,$83,$00
-        .byte $E0,$98,$55,$00,$00,$AA,$00,$D0,$85,$D4,$95,$00,$95,$C0,$D5,$C0
-        .byte $D5,$D4,$85,$D5,$D5,$55,$E6,$BE,$9E,$F6,$FE,$E6,$86,$E6,$98,$98
-        .byte $00,$E0,$00,$00,$8C,$00,$E0,$00,$8C,$98,$00,$00,$00,$98,$00,$00
-        .byte $86,$00,$00,$B0,$98,$86,$E0,$00,$00,$98,$00,$86,$00,$00,$98,$00
-        .byte $83,$00,$B0,$98,$00,$00,$98,$00,$86,$00,$E0,$00,$83,$00,$8C,$98
-        .byte $E0,$86,$00,$00,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$54,$00
-        .byte $87,$E3,$F0,$D5,$FF,$FF,$FF,$9C,$DF,$9C,$FB,$8F,$D8,$00,$00,$86
-        .byte $98,$E0,$00,$00,$00,$98,$00,$00,$00,$00,$98,$00,$55,$55,$55,$55
-        .byte $55,$15,$FF,$AA,$AA,$55,$55,$D5,$D5,$FF,$55,$FE,$F0,$55,$FF,$FF
-        .byte $FF,$FF,$00,$00,$AA,$FF,$AA,$AA,$AA,$AA,$FF,$FF,$D4,$95,$FF,$FF
-        .byte $AA,$FF,$CF,$F9,$86,$86,$CF,$F9
-; HGR Tile Row base LO (24 rows)
+        .byte $00,$55,$55,$00,$00,$00,$50,$D5,$D5,$14,$50,$51,$51,$15,$90,$C0
+        .byte $D5,$95,$D4,$95,$44,$51,$44,$00,$11,$C0,$D5,$81,$00,$D0,$85,$D4
+        .byte $95,$00,$95,$C0,$D5,$C0,$D5,$D4,$85,$D5,$D5,$55,$55,$FF,$55,$55
+        .byte $AA,$D5,$AA,$AA,$00,$00,$D0,$85,$00,$00,$00,$00,$00,$00,$00,$7F
+        .byte $77,$7F,$7F,$7F,$7D,$7F,$7F,$5F,$7F,$7F,$55,$55,$55,$55,$55,$55
+        .byte $55,$54,$15,$7F,$55,$55,$05,$50,$55,$55,$55,$55,$55,$55,$55,$FF
+        .byte $D5,$D5,$55,$55,$75,$57,$55,$55,$55,$55,$55,$55,$55,$00,$00,$70
+        .byte $07,$00,$00,$00,$00,$00,$00,$00,$00,$00,$AA,$00,$00,$00,$AA,$FF
+        .byte $AA,$AA,$FF,$FF,$FF,$FF,$FF,$FF,$AA,$AA,$55,$55,$D5,$D5,$FF,$AA
+        .byte $FF,$A7,$F2,$57,$75,$D7,$CF,$FA,$FF,$FF,$08,$AA,$AA,$07,$6B,$70
+        .byte $02,$08,$20,$00,$05,$2A,$50,$D5,$1C,$5D,$1C,$00,$08,$00,$FF,$FF
+        .byte $FF,$00,$08,$00,$08,$00,$00,$00,$00,$00,$00,$08,$08,$20,$00,$0C
+        .byte $00,$00,$04,$08,$00,$08,$00,$00,$02,$02,$40,$00,$10,$08,$02,$00
+        .byte $00,$20,$04,$08,$20,$00,$00,$01,$08,$00,$08,$02,$20,$00,$00,$10
+        .byte $08,$08,$00,$00,$02,$00,$00,$18,$FF,$FF,$FF,$D5,$D5,$FF,$FF,$D5
+        .byte $D5,$80,$80,$80,$80,$80,$80,$80,$80,$80
 hgr_row_lo:
         .byte $00,$80,$00,$80,$00,$80,$00,$80,$28,$A8,$28,$A8,$28,$A8,$28,$A8
         .byte $50,$D0,$50,$D0,$50,$D0,$50,$D0
-; HGR Tile Row base HI (24 rows)
 hgr_row_hi:
         .byte $20,$20,$21,$21,$22,$22,$23,$23,$20,$20,$21,$21,$22,$22,$23,$23
         .byte $20,$20,$21,$21,$22,$22,$23,$23
-; HGR Scanline base LO (192 rows)
 hgr_y_lo:
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$80,$80,$80,$80,$80,$80,$80,$80
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$80,$80,$80,$80,$80,$80,$80,$80
@@ -432,7 +481,6 @@ hgr_y_lo:
         .byte $50,$50,$50,$50,$50,$50,$50,$50,$D0,$D0,$D0,$D0,$D0,$D0,$D0,$D0
         .byte $50,$50,$50,$50,$50,$50,$50,$50,$D0,$D0,$D0,$D0,$D0,$D0,$D0,$D0
         .byte $50,$50,$50,$50,$50,$50,$50,$50,$D0,$D0,$D0,$D0,$D0,$D0,$D0,$D0
-; HGR Scanline base HI for P1 ($20..$3F)
 hgr_y_hi:
         .byte $20,$24,$28,$2C,$30,$34,$38,$3C,$20,$24,$28,$2C,$30,$34,$38,$3C
         .byte $21,$25,$29,$2D,$31,$35,$39,$3D,$21,$25,$29,$2D,$31,$35,$39,$3D
@@ -446,7 +494,6 @@ hgr_y_hi:
         .byte $21,$25,$29,$2D,$31,$35,$39,$3D,$21,$25,$29,$2D,$31,$35,$39,$3D
         .byte $22,$26,$2A,$2E,$32,$36,$3A,$3E,$22,$26,$2A,$2E,$32,$36,$3A,$3E
         .byte $23,$27,$2B,$2F,$33,$37,$3B,$3F,$23,$27,$2B,$2F,$33,$37,$3B,$3F
-; Playfield X (0..255) -> Screen HGR Col (4..39)
 div7_tbl:
         .byte $04,$04,$04,$04,$04,$04,$04,$05,$05,$05,$05,$05,$05,$05,$06,$06
         .byte $06,$06,$06,$06,$06,$07,$07,$07,$07,$07,$07,$07,$08,$08,$08,$08
@@ -464,7 +511,6 @@ div7_tbl:
         .byte $21,$21,$22,$22,$22,$22,$22,$22,$22,$23,$23,$23,$23,$23,$23,$23
         .byte $24,$24,$24,$24,$24,$24,$24,$25,$25,$25,$25,$25,$25,$25,$26,$26
         .byte $26,$26,$26,$26,$26,$27,$27,$27,$27,$27,$27,$27,$28,$28,$28,$28
-; Playfield X (0..255) -> Pixel Shift (0..6)
 mod7_tbl:
         .byte $00,$01,$02,$03,$04,$05,$06,$00,$01,$02,$03,$04,$05,$06,$00,$01
         .byte $02,$03,$04,$05,$06,$00,$01,$02,$03,$04,$05,$06,$00,$01,$02,$03
@@ -482,7 +528,6 @@ mod7_tbl:
         .byte $05,$06,$00,$01,$02,$03,$04,$05,$06,$00,$01,$02,$03,$04,$05,$06
         .byte $00,$01,$02,$03,$04,$05,$06,$00,$01,$02,$03,$04,$05,$06,$00,$01
         .byte $02,$03,$04,$05,$06,$00,$01,$02,$03,$04,$05,$06,$00,$01,$02,$03
-; Coleco X (0..255) -> Playfield X (0..222 EVEN)
 cx_to_sx:
         .byte $00,$00,$00,$02,$02,$04,$04,$06,$06,$06,$08,$08,$0A,$0A,$0C,$0C
         .byte $0E,$0E,$0E,$10,$10,$12,$12,$14,$14,$14,$16,$16,$18,$18,$1A,$1A
@@ -500,7 +545,6 @@ cx_to_sx:
         .byte $B6,$B6,$B6,$B8,$B8,$BA,$BA,$BC,$BC,$BC,$BE,$BE,$C0,$C0,$C2,$C2
         .byte $C4,$C4,$C4,$C6,$C6,$C8,$C8,$CA,$CA,$CA,$CC,$CC,$CE,$CE,$D0,$D0
         .byte $D2,$D2,$D2,$D4,$D4,$D6,$D6,$D8,$D8,$D8,$DA,$DA,$DC,$DC,$DE,$DE
-; 64 crisp 7x8 Apple II HGR Font glyphs ($20..$5F)
 font_hgr:
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$0C,$0C,$0C,$0C,$0C,$00,$0C,$00
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
@@ -534,7 +578,6 @@ font_hgr:
         .byte $00,$7E,$60,$70,$38,$1C,$0E,$7E,$00,$00,$7F,$7F,$7F,$7F,$00,$00
         .byte $00,$00,$3E,$3E,$3E,$3E,$00,$00,$00,$00,$1C,$1C,$1C,$1C,$00,$00
         .byte $00,$00,$18,$18,$18,$18,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-; 128-byte LUT: bit7=isolated 'G' bit, bit6=(popcount<=2)
 iso_g_tbl:
         .byte $40,$C0,$C0,$40,$C0,$C0,$40,$00,$C0,$C0,$C0,$80,$40,$80,$00,$00
         .byte $C0,$C0,$C0,$80,$C0,$80,$80,$80,$40,$80,$80,$00,$00,$80,$00,$00
@@ -555,6 +598,7 @@ LoadMainSrc:
         .logical $6000
 
 InitLowAndBoot:
+        STX saved_dos_sp
         ; Copy LoadLowSrc down to $0800..$1EFF (dest < src -> safe ascending!)
         LDA #<LoadLowSrc
         STA zp_ptr0
@@ -575,7 +619,10 @@ _ilb_lp:
         INC zp_ptr1+1
         DEX
         BNE _ilb_lp
-        ; Fall cleanly right into MainInit!
+        JMP MainInit
+
+saved_dos_sp:
+        .byte $FF
 
 ; =============================================================================
 ; RUNTIME BSS EQUATES ($9100..$95FF, strictly below DOS 3.3 $9600!)
@@ -594,9 +641,9 @@ two_player      = $9413         ; 0=1P, 1=2P
 active_p        = $9414         ; 0=Player 1, 1=Player 2
 paused_flag     = $9415
 mute_bgm        = $9416
-has_joystick    = $9417         ; Auto-detected analog paddle flag
-joy_key_timer   = $9418         ; Momentum timer for smooth Arrow/AD walking
-joy_key_dir     = $9419         ; 1=Right held, 2=Left held, 0=None
+has_joystick    = $9417         ; Auto-detected analog joystick flag
+joy_key_timer   = $9418         ; Short hold timer with Apple //e AKD instant-stop
+joy_key_dir     = $9419         ; 1=Right, 2=Left, 0=None
 jump_latched    = $941A         ; Non-zero = jump input active this frame
 down_latched    = $941B
 pending_sfx     = $941C         ; Queued non-blocking SFX ID (0=none)
@@ -604,22 +651,29 @@ sfx_idx         = $941D
 sfx_timer       = $941E
 bgm_idx         = $941F
 bgm_timer       = $9420
+quit_requested  = $9421         ; 1 = ESC pressed -> return to DOS / HELLO
+joy_jump_prev   = $9422         ; Debounce for joystick Y-up jump
+slip_pose_tm    = $9423         ; Brief pit-edge slip/teeter pose timer
+hud_face_ov     = $9424         ; 0=auto, 18=crying, 19=cheering
 
-; Active Player 32-byte Persistent Block ($9430..$944F) - swappable in 2P mode!
+; Active Player Persistent Block ($9430..$943B) - swapped in 2P mode!
 p_lives         = $9430         ; Lives (default 3)
 p_stage_bcd     = $9431         ; Stage BCD ($01..$99)
-p_1up_hi        = $9432         ; Score high-byte 1UP threshold ($00 initially, +$02 BCD!)
+p_1up_hi        = $9432         ; Score high-byte 1UP threshold (+$02 BCD = every 20,000 pts)
 p_entry_dir     = $9433         ; Scene direction state ($6053)
 p_scene_bin     = $9434         ; Binary scene index ($00..$38)
 p_time_val      = $9435         ; $3A down to $02 (56 units)
-p_spawn_x       = $9436         ; $08 (left entry) or $E8 (right entry) ($6058)
+p_spawn_x       = $9436         ; $08 (left entry) or $E8 (right entry)
 p_scene_bcd     = $9437         ; BCD scene display ($00..$56)
 p_goal_bcd      = $9438         ; Stage Clear Goal ($10, $20, $30...)
 p_score0        = $9439         ; Score low 2 BCD digits (ones/tens)
 p_score1        = $943A         ; Score mid 2 BCD digits (100/1000)
 p_score2        = $943B         ; Score high 2 BCD digits (10k/100k)
-; Inactive 2P Swap Buffer ($9450..$946F, 16 bytes -> only 12 bytes needed!)
+; Inactive 2P Swap Buffer ($9450..$945B)
 p2_save_blk     = $9450
+p2_score0       = $9459
+p2_score1       = $945A
+p2_score2       = $945B
 hi_score0       = $9460
 hi_score1       = $9461
 hi_score2       = $9462
@@ -629,13 +683,13 @@ cur_f1          = $9470         ; Active scene f1 flags ($6156)
 cur_f2          = $9471         ; Active scene f2 flags ($6158)
 vine1_phase     = $9472
 vine2_phase     = $9473
-vine_grab_id    = $9474         ; 0=Vine1 ($38CA), 1=Vine2 ($38D6)
-vine_release_tm = $9475         ; Cooldown/fast-launch flag ($6144)
-vine1_ty        = $9476         ; Pixel Y/X tips
+vine_grab_id    = $9474         ; 0=Vine1, 1=Vine2
+vine_release_tm = $9475         ; Cooldown/fast-launch flag
+vine1_ty        = $9476
 vine1_tx        = $9477
 vine2_ty        = $9478
 vine2_tx        = $9479
-pier_phase      = $947A         ; 4 pier phase counters!
+pier_phase      = $947A         ; 4 pier phase counters
 pier_phase1     = $947B
 pier_phase2     = $947C
 pier_phase3     = $947D
@@ -643,10 +697,11 @@ pier_y0         = $947E         ; 4 pier collision Y heights
 pier_y1         = $947F
 pier_y2         = $9480
 pier_y3         = $9481
-time_subdiv     = $9482         ; Counts down to decrement p_time_val
+time_subdiv     = $9482         ; +2 per 30fps frame -> exact Coleco 60Hz countdown!
 low_time_cnt    = $9483
 scene_exit_flag = $9484         ; 0=none, 1=left exit, 2=right exit
 stage_clear_flg = $9485         ; 1=Walked into Clear Gate!
+spring_jmp_req  = $9486         ; Latches Jump press near spring for $A400 Super Bounce!
 
 ; Anna Physics State ($9490..$949F)
 anna_y          = $9490         ; Coleco Y ($6C on ground)
@@ -654,20 +709,20 @@ anna_x          = $9491         ; Coleco X ($08..$F0)
 anna_pose       = $9492         ; Walk cycle / pose index (0..3)
 anna_dir        = $9493         ; 0=Right, 1=Left
 anna_state      = $9494         ; 0=Ground,1=Jump,2=Vine,3=Spring,4=Pier,5=Raft,6=Log,$0F=Die
-anna_top_y      = $9495         ; Peak jump Y check for safe landing
+anna_top_y      = $9495
 jmp_idx         = $9496
 jmp_dir         = $9497         ; 0=Rising, 1=Falling
-jmp_mode        = $9498         ; 0=Low($AD6F), 1=High($AD81), 2=Drop($AD7E), 3=VineLaunch
-jmp_ctrl_x      = $9499         ; Horizontal momentum during jump (0=none,1=R,2=L)
-death_timer     = $949A
+jmp_mode        = $9498         ; 0=Low($AD6F), 1=High($AD81), 2=Drop, 3=SuperSpring($A400)!
+jmp_ctrl_x      = $9499         ; Horizontal momentum during vine launch
+death_timer     = $949A         ; 1=Hard Stun ($96), 2=Water Splash ($99)
 
 ; Enemies, Raft, Apple, Popups ($94A0..$951F)
-raft_x          = $94A0         ; $58..$A8 (only active when f2 & $20 && !(f1 & 8))
+raft_x          = $94A0         ; $48..$98
 raft_dir        = $94A1         ; 0=Left, 1=Right
-apple_active    = $94A2         ; 0=gone, 1=present
+apple_active    = $94A2
 apple_x         = $94A3
 apple_y         = $94A4
-bee_active      = $94A5         ; 0=waiting, 1=active
+bee_active      = $94A5
 bee_y           = $94A6
 bee_x           = $94A7
 bee_dir         = $94A8
@@ -676,13 +731,13 @@ bee_timer       = $94AA
 flame_active    = $94AB
 flame_y         = $94AC
 flame_x         = $94AD
-flame_dir       = $94AE         ; 0=Left, 1=Right
+flame_dir       = $94AE
 flame_idx       = $94AF
 flame_phase     = $94B0
-hazard_x        = $94B1         ; Campfire ($20/$D0) or Stump ($54/$94) Coleco X
+hazard_x        = $94B1
 fire_anim       = $94B2
 
-; Arrays: 2 Balls, 3 Fish, 3 Burrs, 2 Score Popups!
+; Arrays: 2 Balls, 3 Fish, 3 Burrs, 2 Score Popups
 ball_active     = $94B4         ; [2]
 ball_y          = $94B6         ; [2]
 ball_x          = $94B8         ; [2]
@@ -696,7 +751,7 @@ fish_x          = $94C6         ; [3]
 fish_timer      = $94C9         ; [3]
 fish_step       = $94CC         ; [3]
 
-burr_active     = $94D0         ; [3] 0=hanging, 1=falling, 2=wobbling/cooldown
+burr_active     = $94D0         ; [3]
 burr_y          = $94D3         ; [3]
 burr_x          = $94D6         ; [3]
 burr_timer      = $94D9         ; [3]
@@ -706,25 +761,39 @@ pop_y           = $94DE         ; [2]
 pop_x           = $94E0         ; [2]
 pop_spr         = $94E2         ; [2] 11=50, 12=100, 13=200
 
-pts_flags       = $94F0         ; [8] once-per-scene bonus masks (logs, pier, vine, apple)
+pts_flags       = $94F0         ; [8] 0=Vine,1=Spring,2=Log,3=Pier,4=Apple,5=HazardJmp,6=Ball0Jmp,7=Ball1Jmp
 score_work      = $94FA         ; scratch string buffer for 6-digit HUD ($94FA..$9500)
-P1VineCells     = $9504         ; 48 bytes: exact (row, col) dirty cells for Vine1+Vine2, $FF terminated
-P2VineCells     = $9534         ; 48 bytes: Page 2 vine dirty cells, $FF terminated
-vine1_sub       = $9564         ; Sub-frame divider for Coleco 9/60Hz Vine 1 cadence
-vine2_sub       = $9565         ; Sub-frame divider for Coleco 11/60Hz Vine 2 cadence
-demo_timer      = $9566         ; Attract mode demo frame counter
-demo_idle_cnt   = $9567         ; Select screen idle frame countdown (240 frames -> Demo)
+P1VineCells     = $9504         ; 48 bytes
+P2VineCells     = $9534         ; 48 bytes
+vine1_sub       = $9564
+vine2_sub       = $9565
+demo_timer      = $9566
+demo_idle_cnt   = $9567
+bgm_y           = $9568         ; unused (reserved)
+bgm_x           = $9569         ; unused (reserved)
+bgm_st          = $956A         ; unused (reserved)
+bgm_prev_v1     = $956B         ; Previous V1 period (detects onset)
+bgm_prev_v2     = $956C         ; Previous V2 period
+has_mockingboard = $956D        ; 1 = Mockingboard Slot 4/5 detected (AY-3-8913 stereo PSG!)
+inf_lives        = $956E        ; Hidden toggle ('I'/'i'): 1 = infinite lives!
+p_scene_h         = $956F        ; Hundreds digit (0..2) for SCENE-100..255 HUD display
 
 ; =============================================================================
-; MAIN INITIALIZATION
+; MAIN INITIALIZATION & CLEAN DOS EXIT
 ; =============================================================================
 MainInit:
-        ; Clear all Runtime BSS ($9300..$95FF) and ZP ($00..$5F) cleanly so real DOS RAM garbage never freezes/glitches!
+        ; Zero ONLY our engine ZP variables ($00..$2F and $48..$56), NEVER touching DOS CSWL/KSWL ($36..$39)!
         LDA #$00
-        LDX #$5F
-_mi_zp: STA $00,X
+        LDX #$2F
+_mi_zp1:
+        STA $00,X
         DEX
-        BPL _mi_zp
+        BPL _mi_zp1
+        LDX #$11
+_mi_zp2:
+        STA $48,X
+        DEX
+        BPL _mi_zp2
         TAX
 _mi_bss:
         STA $9300,X
@@ -733,8 +802,48 @@ _mi_bss:
         INX
         BNE _mi_bss
 
+        ; Generate 7-shift lookup tables shr_lo_0..6 ($F800..$FE00) & shr_hi_0..6 ($F880..$FE80) in LC RAM!
+        LDY #$7F
+_sh_init0:
+        TYA
+        STA $F800,Y
+        LDA #$00
+        STA $F880,Y
+        DEY
+        BPL _sh_init0
+        LDA #$F8
+        STA zp_ptr0+1
+        LDA #$F9
+        STA zp_ptr1+1
+        LDA #$00
+        STA zp_ptr0
+        STA zp_ptr1
+        LDX #$06
+_sh_pass:
+        LDY #$7F
+_sh_byte:
+        LDA (zp_ptr0),Y
+        ASL A
+        CMP #$80
+        AND #$7F
+        STA (zp_ptr1),Y
+        TYA
+        ORA #$80
+        TAY
+        LDA (zp_ptr0),Y
+        ROL A
+        STA (zp_ptr1),Y
+        TYA
+        AND #$7F
+        TAY
+        DEY
+        BPL _sh_byte
+        INC zp_ptr0+1
+        INC zp_ptr1+1
+        DEX
+        BNE _sh_pass
+
         JSR ClearBothHGR
-        ; Enable Full-Screen HGR Page 1
         BIT TXTCLR
         BIT MIXCLR
         BIT HIRES
@@ -750,151 +859,795 @@ _mi_bss:
         LDA #$00
         STA mute_bgm
         STA two_player
-        JSR DetectJoystick
+        STA has_joystick        ; Start in Keyboard mode; auto-activates when Joystick PB0/PB1 is pressed!
+        JSR InitMockingboard    ; Auto-detect stereo Mockingboard (Slot 4/5, AppleWin default!)
 
 MainLoop:
+        LDA #$00
+        STA quit_requested
         JSR RunTitleScreen
+        LDA quit_requested
+        BNE ExitToDOS
         JSR RunSelectScreen
+        LDA quit_requested
+        BNE ExitToDOS
         JSR StartNewGame
+        LDA quit_requested
+        BNE ExitToDOS
         JMP MainLoop
 
+ExitToDOS:
+        SEI
+        JSR MB_Silence          ; Stop any ringing Mockingboard AY-3-8913 channel cleanly!
+        ; 1. Map Monitor ROM ($F800..$FFFF) and Applesoft ROM ($D000..$F7FF) back in!
+        LDA $C082
+        ; 2. Restore pristine pre-game Zero Page $00..$5F (restores CSWL/KSWL $36..$39 & DOS vectors)!
+        LDX #$5F
+_etd_zp:
+        LDA $9080,X
+        STA $00,X
+        DEX
+        BPL _etd_zp
+        ; 3. Clear $0800..$0803 & reset Applesoft pointers so overwritten $0800 tile data is never parsed!
+        LDA #$00
+        STA $0800
+        STA $0801
+        STA $0802
+        STA $0803
+        LDA #$01
+        STA $67                 ; TXTTAB = $0801
+        LDA #$08
+        STA $68
+        STA $6A                 ; VARTAB = $0803
+        STA $6C                 ; ARYTAB = $0803
+        STA $6E                 ; STREND = $0803
+        STA $B0                 ; PRGEND = $0803
+        LDA #$03
+        STA $69
+        STA $6B
+        STA $6D
+        STA $AF
+        ; 4. Restore 40x24 Text Page 1, stack, and DOS 3.3 I/O hooks ($03EA)!
+        STA KBDSTRB
+        BIT TXTSET
+        BIT MIXCLR
+        BIT PAGE1
+        BIT LORES
+        LDA #$FF
+        STA $32                 ; INVFLG = Normal White on Black
+        JSR SETTXT
+        JSR HOME
+        STA KBDSTRB
+        LDX saved_dos_sp
+        TXS
+        JSR $03EA               ; Official DOS 3.3 reconnect hook!
+        CLI
+        ; 5. Reload & launch HELLO menu cleanly from disk (fallback DOSWARM $03D0)!
+        LDX #$00
+_etd_cmd:
+        LDA dos_run_hello,X
+        BEQ _etd_warm
+        JSR COUT
+        INX
+        BNE _etd_cmd
+_etd_warm:
+        JMP $03D0
+
+dos_run_hello:
+        .byte $8D, $84
+        .byte 'R'|$80,'U'|$80,'N'|$80,' '|$80,'H'|$80,'E'|$80,'L'|$80,'L'|$80,'O'|$80
+        .byte $8D, 0
+
 ; =============================================================================
-; SOUND ENGINE ($C030 SPEAKER SYNTHESIZER)
+; PAUL LUTUS ELECTRIC DUET 2-VOICE POLYPHONIC TDM ENGINE ($C030, 79 CYCLES)
 ; =============================================================================
-; Blocking crystal-clear square-wave note player for Jingles:
-;   zp_ptr3 -> stream of [period_or_0_rest, dur_units_16ms], terminated by $FF
-PlayJingle:
+; Input: zp_ptr3 -> stream of [dur, period_v1, period_v2], terminated by $00
+; Voice 1 = 50% square (warm lead), Voice 2 = 25% pulse (crisp harmony), silent rests = 0 clicks!
+PlayTitle2V:
+        LDA #<bgm_park_2v
+        STA zp_ptr3
+        LDA #>bgm_park_2v
+        STA zp_ptr3+1
+        LDA #$04                ; 5-tick units x 4 = ~79ms per beat (matches CV 83.3ms!)
+        STA zp_ed_scale
+        BNE pj2_chk_mute
+PlayJingle2V:
+        LDA #$01
+        STA zp_ed_scale
+pj2_chk_mute:
+        LDA mute_bgm
+        BEQ _pj2_go
+        LDA game_mode
+        BNE _pj2_go
+        RTS
+_pj2_go:
+        LDA has_mockingboard
+        BEQ _pj2_ed_init
+        JMP PlayJingleMB
+_pj2_ed_init:
+        LDA #$01
+        STA zp_ed_d1            ; 50% duty on Melody
+        LDA #$02
+        STA zp_ed_d2            ; 25% duty on Harmony/Bass (classic Lutus timbre!)
+        LDA #$00
+        PHA                     ; initial A = $00 (both voices low)
+        LDA #$01
+        PHA                     ; initial X = $01 (reloads zp_ed_v2 on tick 1!)
+        PHA                     ; initial Y = $01 (reloads zp_ed_v1 on tick 1!)
+        BNE _ed_next_ev
+
+_ed_adv_score:
+        ; Universal ESC check in ALL modes + any-key/PB0 skip on Title/Select!
+        LDA KBD
+        BPL _ed_chk_pb
+        CMP #$9B                ; ESC ($9B) ALWAYS aborts & quits cleanly!
+        BEQ _ed_abort_esc
+        LDA game_mode
+        CMP #$02
+        BCS _ed_no_abort
+        STA KBDSTRB
+        JMP _ed_finish
+_ed_chk_pb:
+        LDA game_mode
+        CMP #$02
+        BCS _ed_no_abort
+        BIT PB0
+        BMI _ed_finish
+        BIT PB1
+        BMI _ed_finish
+_ed_no_abort:
+        LDA zp_ptr3
+        CLC
+        ADC #$03
+        STA zp_ptr3
+        BCC _ed_next_ev
+        INC zp_ptr3+1
+
+_ed_next_ev:
         LDY #$00
-_pj_next:
         LDA (zp_ptr3),Y
-        CMP #$FF
-        BEQ _pj_done
-        STA zp_tmp0             ; pitch count (0 = rest)
+        BNE _ed_start_note
+_ed_finish:
+        PLA
+        PLA
+        PLA
+        RTS
+
+_ed_abort_esc:
+        STA KBDSTRB
+        LDA #$01
+        STA quit_requested
+        BNE _ed_finish
+
+_ed_chk_param:
+        LDX #$49                ; EOR #imm opcode (oscillate voice)
         INY
-        LDA (zp_ptr3),Y         ; duration (in ~16ms Coleco ticks)
-        INY
-        STA zp_tmp1
-        TYA
-        PHA
-        ; Allow early key skip ONLY if in title screen (game_mode == 0)!
-        JSR PlayToneFrames
+        LDA (zp_ptr3),Y
+        BNE _ed_chk_rts
+        LDX #$C9                ; CMP #imm opcode (silence voice)
+_ed_chk_rts:
+        RTS
+
+_ed_start_note:
+        LDX zp_ed_scale
+        CPX #$04
+        BNE _ed_dur_ok
+        ASL A
+        ASL A
+_ed_dur_ok:
+        STA zp_ed_dur
+        JSR _ed_chk_param
+        STX _ed_mod_v1_op
+        STA zp_ed_v1
+        LDX zp_ed_d1
+_ed_sh1:
+        LSR A
+        DEX
+        BNE _ed_sh1
+        STA _ed_mod_v1_duty
+
+        JSR _ed_chk_param
+        STX _ed_mod_v2_op
+        STA zp_ed_v2
+        LDX zp_ed_d2
+_ed_sh2:
+        LSR A
+        DEX
+        BNE _ed_sh2
+        STA _ed_mod_v2_duty
+
+        ; Pure silent articulation rest (v1==0 and v2==0): burn 20ms*dur with ZERO speaker clicks!
+        LDA zp_ed_v1
+        ORA zp_ed_v2
+        BNE _ed_voiced
+_ed_rest_u:
+        LDA #$00
+        STA zp_tmp0
+        LDX #$06
+        JSR PlayToneStrict
+        DEC zp_ed_dur
+        BNE _ed_rest_u
+        JMP _ed_adv_score
+
+_ed_voiced:
+        LDA #$00
+        STA zp_ed_cnt
         PLA
         TAY
-        LDA game_mode
-        BNE _pj_next
-        LDA KBD
-        BPL _pj_next
-        BIT KBDSTRB
-_pj_done:
-        RTS
+        PLA
+        TAX
+        PLA
+        ; Clear state bit of any silent voice so it NEVER emits 12.9kHz carrier whine!
+        ; Also reload phase to 1 when emerging from silence/wrap for instant note attack!
+        PHA
+        LDA zp_ed_v1
+        BNE _ed_v1_act
+        PLA
+        AND #$BF
+        PHA
+        JMP _ed_v1_ok
+_ed_v1_act:
+        TYA
+        BEQ _ed_v1_rst
+        CMP zp_ed_v1
+        BCC _ed_v1_ok
+        BEQ _ed_v1_ok
+_ed_v1_rst:
+        LDY #$01
+_ed_v1_ok:
+        LDA zp_ed_v2
+        BNE _ed_v2_act
+        PLA
+        AND #$7F
+        PHA
+        JMP _ed_v2_ok
+_ed_v2_act:
+        TXA
+        BEQ _ed_v2_rst
+        CMP zp_ed_v2
+        BCC _ed_v2_ok
+        BEQ _ed_v2_ok
+_ed_v2_rst:
+        LDX #$01
+_ed_v2_ok:
+        PLA
+        JMP _ed_lp_skip_spk
 
-; Play single note (zp_tmp0 = half-period count [0=rest], zp_tmp1 = dur in ~16ms frames)
-PlayToneFrames:
-        LDX zp_tmp1             ; X = outer frame count (~16ms per unit)
-        BEQ _pt_done
-        LDA zp_tmp0
-        BEQ _pt_rest
-        ; Approximate cycles per half-wave: 22 + 5*P. Target ~8ms per outer half-loop chunk * 2 * zp_tmp1
-        ; Number of toggle pairs per 16ms frame ~ 16300 / (2 * (22 + 5*P)) ~ 1600 / P!
-        ; Simpler & super clean: fixed ~16ms inner timing loop counting down ~65*zp_tmp1*4 overflows!
-_pt_outer:
-        ; Each frame ~ 16000 cycles, decrement 16-bit counter `256 * 24` inside toggle loop!
-        ; Wait: track cycle budget per toggle cleanly: use X = outer frames, inner cycle accumulator!
-        LDA #64
-        STA zp_tmp2             ; 64 x ~250us chunks = 16ms!
-_pt_chunk:
+_ed_lp_click_spk:
         BIT SPKR
-        LDY zp_tmp0
-_pt_dly1:
-        DEY
-        BNE _pt_dly1
+_ed_lp_skip_spk:
+        CMP #$00
+        BMI _ed_v2_hi
+        NOP
+        BPL _ed_v2_dn
+_ed_v2_hi:
         BIT SPKR
-        LDY zp_tmp0
-_pt_dly2:
-        DEY
-        BNE _pt_dly2
-        ; Subtract ~P/25 from remaining chunks in this frame so lower notes don't stretch duration!
-        LDA zp_tmp0
-        LSR A
-        LSR A
-        LSR A
-        LSR A
-        CLC
-        ADC #$01
-        STA zp_tmp3
-        LDA zp_tmp2
-        SEC
-        SBC zp_tmp3
-        STA zp_tmp2
-        BEQ _pt_nextf
-        BCS _pt_chunk
-_pt_nextf:
-        ; Brief 1ms articulation gap at end of note (last frame only)
-        DEX
-        BNE _pt_outer
-        LDY #120
-_pt_gap:
-        DEY
-        BNE _pt_gap
-_pt_done:
-        RTS
-_pt_rest:
-        LDX zp_tmp1
-        BEQ _pt_done
-_pt_r1:
-        LDY #$00
-_pt_r2:
-        NOP
-        NOP
-        NOP
-        NOP
-        DEY
-        BNE _pt_r2
-        DEX
-        BNE _pt_r1
-        RTS
+_ed_v2_dn:
+        STA zp_ed_st
 
-; Queue Non-Blocking In-Game SFX (A = SFX id 1..13)
+        NOP
+        NOP
+        NOP
+
+        ; --- Voice 1 countdown & toggle ---
+        DEY
+        BNE _ed_v1_nz
+        BEQ _ed_v1_rel
+_ed_v1_nz:
+        CPY #$00
+_ed_mod_v1_duty = * - 1
+        BEQ _ed_v1_flip
+        BNE _ed_v1_dn
+_ed_v1_rel:
+        LDY zp_ed_v1
+_ed_v1_flip:
+        EOR #$40
+_ed_mod_v1_op = * - 2
+_ed_v1_dn:
+        BIT zp_ed_st
+        BVC _ed_v1_lo
+        BVS _ed_v1_hi
+_ed_v1_hi:
+        BPL _ed_tdm_clk
+        NOP
+        BMI _ed_tdm_skp
+_ed_v1_lo:
+        NOP
+        BMI _ed_tdm_clk
+        NOP
+        BPL _ed_tdm_skp
+_ed_tdm_clk:
+        CMP SPKR
+_ed_tdm_skp:
+        DEC zp_ed_cnt
+        BNE _ed_dur_cont
+        DEC zp_ed_dur
+        BNE _ed_dur_cont
+
+        BVC _ed_end_nospk
+        BIT SPKR
+_ed_end_nospk:
+        PHA
+        TXA
+        PHA
+        TYA
+        PHA
+        JMP _ed_adv_score
+
+_ed_dur_cont:
+        ; --- Voice 2 countdown & toggle ---
+        DEX
+        BNE _ed_v2_nz
+        BEQ _ed_v2_rel
+_ed_v2_nz:
+        CPX #$00
+_ed_mod_v2_duty = * - 1
+        BEQ _ed_v2_flip
+        BNE _ed_v2_dn2
+_ed_v2_rel:
+        LDX zp_ed_v2
+_ed_v2_flip:
+        EOR #$80
+_ed_mod_v2_op = * - 2
+_ed_v2_dn2:
+        BVS _ed_lp_click_spk
+        NOP
+        BVC _ed_lp_skip_spk
+
+; =============================================================================
+; FRAME-PACED 2-VOICE ELECTRIC DUET BGM & EXACT 60HZ SFX SYNTHESIZER
+; =============================================================================
+; Priority: 0=silent/ignore, 1=ambient(bee/flame/fish/ball), 2=score(50/100),
+;           3=action(jump/spring/slip), 4=apple/low-time, 5=1UP
+sfx_prio_tbl:
+        .byte 0, 2, 2, 3, 1, 1, 0, 1, 1, 3, 4, 3, 5, 4
+
 QueueSFX:
-        STA pending_sfx
+        ; Preserve A, X, Y and zp_tmp0 so callers inside entity loops (_ue_blp, _ue_fslp, etc.)
+        ; are NEVER corrupted!
+        PHA
+        TXA
+        PHA
+        TYA
+        PHA
+        LDA zp_tmp0
+        PHA
+        ; Reload requested SFX ID (4th byte on stack: SP+4)
+        TSX
+        LDA $0104,X
+        BEQ _qsfx_done
+        CMP #14
+        BCS _qsfx_done
+        TAX
+        LDA sfx_prio_tbl,X
+        BEQ _qsfx_done          ; $06 is silent ($FF) in ColecoVision ROM!
+        STA zp_tmp0
+        LDA pending_sfx
+        BEQ _qsfx_set
+        TAY
+        LDA sfx_prio_tbl,Y
+        CMP zp_tmp0
+        BEQ _qsfx_eq
+        BCS _qsfx_done          ; Keep higher-priority SFX playing!
+        BCC _qsfx_set
+_qsfx_eq:
+        LDA zp_tmp0
+        CMP #$01
+        BEQ _qsfx_done          ; Don't let ambient SFX retrigger/stutter themselves
+_qsfx_set:
+        STX pending_sfx
         LDA #$00
         STA sfx_idx
         STA sfx_timer
+_qsfx_done:
+        PLA
+        STA zp_tmp0
+        PLA
+        TAY
+        PLA
+        TAX
+        PLA
         RTS
 
-; Step Non-Blocking Audio Tick inside every game frame (~3ms crisp SFX slice or staccato BGM tick)
+; Plays pure square wave of half-period zp_tmp0 (0=silence) for strictly X * 3072 cycles (~3.0ms * X)!
+PlayToneStrict:
+        TXA
+        BEQ _pts_rts
+        LDA zp_tmp0
+        BEQ _pts_sil
+        LDY zp_tmp0
+        STX zp_tmp2
+        LDX #$00
+_pts_lp:
+        DEY                     ; 2
+        BNE _pts_ny             ; 3
+        BIT SPKR                ; 4
+        LDY zp_tmp0             ; 3
+        JMP _pts_nx
+_pts_ny:
+        NOP                     ; 2
+_pts_nx:
+        DEX                     ; 2
+        BNE _pts_lp             ; 3 -> 12 cycles/tick constant!
+        DEC zp_tmp2
+        BNE _pts_lp
+_pts_rts:
+        RTS
+_pts_sil:
+        STX zp_tmp2
+        LDX #$00
+_pts_slp:
+        NOP                     ; 2
+        NOP                     ; 2
+        NOP                     ; 2 -> 11..12 cycles/tick exact match!
+        DEX
+        BNE _pts_slp
+        DEC zp_tmp2
+        BNE _pts_slp
+        RTS
+
+; =============================================================================
+; STEREO MOCKINGBOARD (AY-3-8913 SLOT 4/5) + CLEAN $C030 FALLBACK
+; =============================================================================
+; Probes Slot 4 ($C400), then Slot 5 ($C500) using read-only 6522 T1CL timer check.
+; Writes to both Left ($Cn00) & Right ($Cn80) VIAs for full stereo on AppleWin / MB-C!
+InitMockingboard:
+        LDA #$00
+        STA has_mockingboard
+        STA mb_base
+        LDA #$C4
+        JSR _imb_probe
+        BCS _imb_ok
+        LDA #$C5
+        JSR _imb_probe
+        BCS _imb_ok
+        RTS
+_imb_ok:
+        LDA #$01
+        STA has_mockingboard
+        ; Initialize both Left ($Cn00) and Right ($Cn80) 6522 VIAs & reset AY-3-8913s
+        LDY #$02                ; DDRB
+        LDA #$07
+        STA (mb_base),Y
+        LDY #$82
+        STA (mb_base),Y
+        LDY #$03                ; DDRA
+        LDA #$FF
+        STA (mb_base),Y
+        LDY #$83
+        STA (mb_base),Y
+        LDY #$00                ; Assert ~RESET=0
+        LDA #$00
+        STA (mb_base),Y
+        LDY #$80
+        STA (mb_base),Y
+        LDY #$00                ; Deassert ~RESET=1 (inactive)
+        LDA #$04
+        STA (mb_base),Y
+        LDY #$80
+        STA (mb_base),Y
+        LDX #$07                ; Mixer: Tone A+B+C ON, Noise OFF
+        LDA #$38
+        JSR MB_WriteReg
+        JMP MB_Silence
+
+_imb_probe:
+        STA mb_base+1
+        LDY #$04                ; 6522 VIA T1CL (free-running @ 1.023 MHz)
+        LDX #$03                ; Must decrement cleanly 3 times in a row!
+_imb_lp:
+        LDA (mb_base),Y         ; 5 cyc (read @ +4)
+        SEC                     ; 2 cyc
+        SBC (mb_base),Y         ; 5 cyc (read @ +11 -> diff = $07..$09 on real 6522/AppleWin!)
+        CMP #$05
+        BCC _imb_no
+        CMP #$0D
+        BCS _imb_no
+        DEX
+        BNE _imb_lp
+        SEC
+        RTS
+_imb_no:
+        CLC
+        RTS
+
+; Write value A to AY-3-8913 register X on BOTH Left ($Cn00) & Right ($Cn80) chips.
+; Preserves X; clobbers A, Y.
+MB_WriteReg:
+        PHA
+        LDY #$01
+        TXA
+        STA (mb_base),Y         ; ORA = reg index
+        DEY                     ; Y = 0
+        LDA #$07
+        STA (mb_base),Y         ; ORB = Latch Address
+        LDA #$04
+        STA (mb_base),Y         ; ORB = Inactive
+        PLA
+        PHA
+        INY                     ; Y = 1
+        STA (mb_base),Y         ; ORA = data
+        DEY                     ; Y = 0
+        LDA #$06
+        STA (mb_base),Y         ; ORB = Write Data
+        LDA #$04
+        STA (mb_base),Y         ; ORB = Inactive
+        ; Right AY-3-8913 ($Cn80/$Cn81) for stereo Mockingboard C / Phasor
+        LDY #$81
+        TXA
+        STA (mb_base),Y
+        DEY                     ; Y = $80
+        LDA #$07
+        STA (mb_base),Y
+        LDA #$04
+        STA (mb_base),Y
+        PLA
+        INY                     ; Y = $81
+        STA (mb_base),Y
+        DEY                     ; Y = $80
+        LDA #$06
+        STA (mb_base),Y
+        LDA #$04
+        STA (mb_base),Y
+        RTS
+
+MB_Silence:
+        LDA has_mockingboard
+        BEQ _mbs_rts
+        LDX #$07
+        LDA #$38                ; Restore Tone A+B+C, Noise OFF
+        JSR MB_WriteReg
+        LDX #$08
+        LDA #$00
+        JSR MB_WriteReg
+        INX                     ; Reg 9 (Ch B vol)
+        JSR MB_WriteReg
+        INX                     ; Reg 10 (Ch C vol)
+        JSR MB_WriteReg
+_mbs_rts:
+        RTS
+
+; Set AY channel (X = 0/1/2) from 79-cycle Electric Duet period A (0 = mute).
+; Exact ratio: TP_AY = v * (79 / 16) = 5*v - (v >> 4)  (<0.4% error across all 4 octaves!)
+MB_SetEDTone:
+        STA zp_tmp2
+        BEQ _mbe_mute
+        STX zp_ed_st            ; save channel index
+        ; Compute 16-bit 5*v in (zp_ed_d2:zp_ed_d1)
+        LDA zp_tmp2
+        STA zp_ed_d1
+        LDA #$00
+        STA zp_ed_d2
+        ASL zp_ed_d1
+        ROL zp_ed_d2
+        ASL zp_ed_d1
+        ROL zp_ed_d2            ; 4*v
+        LDA zp_ed_d1
+        CLC
+        ADC zp_tmp2
+        STA zp_ed_d1
+        BCC _mbe_nc
+        INC zp_ed_d2
+_mbe_nc:
+        ; Subtract (v >> 4)
+        LDA zp_tmp2
+        LSR A
+        LSR A
+        LSR A
+        LSR A
+        STA zp_tmp2
+        LDA zp_ed_d1
+        SEC
+        SBC zp_tmp2
+        STA zp_ed_d1
+        BCS _mbe_nb
+        DEC zp_ed_d2
+_mbe_nb:
+        LDA zp_ed_st
+        ASL A
+        TAX
+        LDA zp_ed_d1
+        JSR MB_WriteReg         ; Fine period (Reg 0/2/4)
+        INX
+        LDA zp_ed_d2
+        JSR MB_WriteReg         ; Coarse period (Reg 1/3/5)
+        LDA zp_ed_st
+        CLC
+        ADC #$08
+        TAX
+        LDA #$0C                ; Melody Vol 12
+        CPX #$09
+        BNE _mbe_vol
+        LDA #$09                ; Bass Vol 9 (warm balanced mix!)
+_mbe_vol:
+        JMP MB_WriteReg
+_mbe_mute:
+        TXA
+        CLC
+        ADC #$08
+        TAX
+        LDA #$00
+        JMP MB_WriteReg
+
+; Set AY Channel C (SFX) from PlayToneStrict period A (0 = mute).
+; Exact ratio: TP_AY = (24*s + 14) / 16 = s + (s >> 1) + 1  (<0.3% error!)
+MB_SetSFXTone:
+        STA zp_tmp2
+        BEQ _mbx_mute
+        LSR A
+        CLC
+        ADC zp_tmp2
+        STA zp_ed_d1
+        LDA #$00
+        ADC #$00
+        STA zp_ed_d2
+        INC zp_ed_d1
+        BNE _mbx_nc
+        INC zp_ed_d2
+_mbx_nc:
+        LDX #$04                ; Ch C Fine
+        LDA zp_ed_d1
+        JSR MB_WriteReg
+        INX                     ; Ch C Coarse
+        LDA zp_ed_d2
+        JSR MB_WriteReg
+        LDX #$0A                ; Ch C Vol = 14 (punchy arcade SFX!)
+        LDA #$0E
+        JMP MB_WriteReg
+_mbx_mute:
+        LDX #$0A
+        LDA #$00
+        JMP MB_WriteReg
+
+; Hardware PSG jingle player on Mockingboard (continuous pure 2-voice AY-3-8913, zero $C030 clicks!)
+PlayJingleMB:
+        JSR MB_Silence
+_pjmb_ev:
+        ; Universal ESC check + any-key/PB skip on Title/Select
+        LDA KBD
+        BPL _pjmb_pb
+        CMP #$9B
+        BEQ _pjmb_esc
+        LDA game_mode
+        CMP #$02
+        BCS _pjmb_go
+        STA KBDSTRB
+        JMP _pjmb_end
+_pjmb_pb:
+        LDA game_mode
+        CMP #$02
+        BCS _pjmb_go
+        BIT PB0
+        BMI _pjmb_end
+        BIT PB1
+        BMI _pjmb_end
+_pjmb_go:
+        LDY #$00
+        LDA (zp_ptr3),Y
+        BEQ _pjmb_end
+        LDX zp_ed_scale
+        CPX #$04
+        BNE _pjmb_dok
+        ASL A
+        ASL A
+_pjmb_dok:
+        STA zp_ed_dur
+        INY
+        LDA (zp_ptr3),Y
+        LDX #$00
+        JSR MB_SetEDTone        ; Ch A = Melody
+        LDY #$02
+        LDA (zp_ptr3),Y
+        LDX #$01
+        JSR MB_SetEDTone        ; Ch B = Harmony/Bass
+        ; Wait exact dur * ~19.8ms (6 * 3.072ms + slight overhead = ~19.8ms!)
+_pjmb_wt:
+        LDA #$00
+        STA zp_tmp0
+        LDX #$06
+        JSR PlayToneStrict
+        DEC zp_ed_dur
+        BNE _pjmb_wt
+        LDA zp_ptr3
+        CLC
+        ADC #$03
+        STA zp_ptr3
+        BCC _pjmb_ev
+        INC zp_ptr3+1
+        JMP _pjmb_ev
+_pjmb_esc:
+        STA KBDSTRB
+        LDA #$01
+        STA quit_requested
+_pjmb_end:
+        JMP MB_Silence
+
+; =============================================================================
+; AUDIO FRAME STEP: HARDWARE 3-VOICE (MOCKINGBOARD) OR CLEAN NON-BUZZY $C030
+; =============================================================================
 AudioFrameStep:
+        LDA has_mockingboard
+        BNE _af_mb
+        ; --- Stock Apple II ($C030) Clean Fallback: NO 30 Hz chopped PWM buzz! ---
         LDA pending_sfx
-        BNE _af_sfx
-        ; Optional soft staccato BGM pulse if mute_bgm == 0
+        BEQ _af_c030_idle
+        JMP _af_c030_sfx
+_af_c030_idle:
+        JMP WaitFrameDelay
+
+_af_mb:
+        ; 1. Update Mockingboard Ch A + B (BGM $8E + $8F) continuously in hardware!
         LDA mute_bgm
-        BNE _af_none
-        ; Step mus_8e every 4 frames cleanly with 2.5ms pulse
-        LDA frame_cnt
-        AND #$03
-        BNE _af_none
-        LDX bgm_idx
-        LDA mus_8e,X
-        CMP #$FF
-        BNE _af_bgm_ok
+        BEQ _af_mb_bgm
+        LDA #$FF
+        STA bgm_prev_v1         ; Re-latch current note immediately when unmuted!
+        LDX #$08
+        LDA #$00
+        JSR MB_WriteReg
+        INX
+        JSR MB_WriteReg
+        JMP _af_mb_sfx
+_af_mb_bgm:
+        LDA #<bgm_park_2v
+        STA zp_ptr3
+        LDA #>bgm_park_2v
+        STA zp_ptr3+1
+        LDY bgm_idx
+        LDA (zp_ptr3),Y
+        BNE _af_mb_ok
         LDA #$00
         STA bgm_idx
+        STA bgm_timer
+        TAY
+        LDA (zp_ptr3),Y
+_af_mb_ok:
+        STA zp_tmp1             ; dur_5t
+        LDY bgm_idx
+        CPY bgm_prev_v1
+        BEQ _af_mb_adv          ; Only rewrite AY registers when event index changes!
+        STY bgm_prev_v1
+        INY
+        LDA (zp_ptr3),Y
         LDX #$00
-        LDA mus_8e,X
-_af_bgm_ok:
-        CMP #$00
-        BEQ _af_bgm_rest
-        STA zp_tmp0
-        LDA #$01                ; tiny 2.5ms pulse
-        JSR PlayMicroPulse
-_af_bgm_rest:
-        INC bgm_idx
-        INC bgm_idx
-        RTS
-_af_none:
-        RTS
+        JSR MB_SetEDTone        ; Ch A = $8E Melody
+        LDY bgm_idx
+        INY
+        INY
+        LDA (zp_ptr3),Y
+        LDX #$01
+        JSR MB_SetEDTone        ; Ch B = $8F Walking Bass
+_af_mb_adv:
+        LDA zp_tmp1
+        ASL A
+        ASL A
+        CLC
+        ADC zp_tmp1             ; dur_ticks = dur_5t * 5 (exact 60Hz!)
+        STA zp_tmp2
+        LDA bgm_timer
+        CLC
+        ADC #$02                ; +2 ticks per 30fps frame!
+        CMP zp_tmp2
+        BCC _af_mb_st
+        SEC
+        SBC zp_tmp2
+        STA bgm_timer
+        LDA bgm_idx
+        CLC
+        ADC #$03
+        STA bgm_idx
+        JMP _af_mb_sfx
+_af_mb_st:
+        STA bgm_timer
 
-_af_sfx:
+_af_mb_sfx:
+        ; 2. Step ColecoVision 60Hz SFX twice per frame on Mockingboard Ch C (ZERO chop!)
+        LDA pending_sfx
+        BEQ _af_mb_wait
+        LDA #$02
+        STA zp_cnt
+_af_ms_lp:
+        LDA pending_sfx
+        BEQ _af_mb_wait
         ASL A
         TAX
         LDA sfx_ptr_tbl,X
@@ -904,65 +1657,82 @@ _af_sfx:
         LDY sfx_idx
         LDA (zp_ptr3),Y
         CMP #$FF
-        BNE _af_play
+        BNE _af_ms_pl
         LDA #$00
         STA pending_sfx
-        RTS
-_af_play:
-        STA zp_tmp0
+        JSR MB_SetSFXTone       ; A=0 -> mute Ch C cleanly
+        JMP _af_mb_wait
+_af_ms_pl:
+        JSR MB_SetSFXTone
+        LDY sfx_idx
         INY
         LDA (zp_ptr3),Y
-        PHA
-        LDA zp_tmp0
-        BEQ _af_sf_skip
-        LDA #$02                ; ~5ms punchy SFX burst per frame step
-        JSR PlayMicroPulse
-_af_sf_skip:
-        PLA
+        STA zp_tmp1
         INC sfx_timer
-        CMP sfx_timer
-        BCS _af_sf_wait         ; hold slice if dur > timer
+        LDA sfx_timer
+        CMP zp_tmp1
+        BCC _af_ms_nx
         LDA #$00
         STA sfx_timer
         INC sfx_idx
         INC sfx_idx
-_af_sf_wait:
-        RTS
+_af_ms_nx:
+        DEC zp_cnt
+        BNE _af_ms_lp
+_af_mb_wait:
+        JMP WaitFrameDelay
 
-; Play zp_tmp0 half-period for A * ~1.5ms constant-time cleanly without slowing gameplay!
-PlayMicroPulse:
-        LDY zp_tmp0
-        BEQ _pmp_done
-        STA zp_tmp2
-_pmp_rep:
-        LDA #140                ; constant ~1.5ms budget independent of pitch period!
-        STA zp_tmp3
-_pmp_c:
-        BIT SPKR
-        LDY zp_tmp0
-_pmp_d1:
-        DEY
-        BNE _pmp_d1
-        BIT SPKR
-        LDY zp_tmp0
-_pmp_d2:
-        DEY
-        BNE _pmp_d2
-        LDA zp_tmp3
-        SEC
-        SBC zp_tmp0
-        STA zp_tmp3
-        BCS _pmp_c
-        DEC zp_tmp2
-        BNE _pmp_rep
-_pmp_done:
+; --- Stock Apple II ($C030) clean, un-chopped arcade SFX playback ---
+; Plays short crisp SFX continuously so there is ZERO 30Hz chainsaw buzzing!
+_af_c030_sfx:
+        LDA pending_sfx
+        ASL A
+        TAX
+        LDA sfx_ptr_tbl,X
+        STA zp_ptr3
+        LDA sfx_ptr_tbl+1,X
+        STA zp_ptr3+1
+        ; Ambient SFX (prio 1: flame/bee/fish/ball) play a crisp 1-slice blip and end cleanly!
+        LDX pending_sfx
+        LDA sfx_prio_tbl,X
+        CMP #$02
+        BCS _af_c_full
+        LDY #$00
+        LDA (zp_ptr3),Y
+        CMP #$FF
+        BEQ _af_c_done
+        STA zp_tmp0
+        LDX #$03                ; ~9ms crisp non-blocking blip
+        JSR PlayToneStrict
+        JMP _af_c_done
+_af_c_full:
+        LDY #$00
+_af_c_lp:
+        LDA (zp_ptr3),Y
+        CMP #$FF
+        BEQ _af_c_done
+        STA zp_tmp0
+        INY
+        LDA (zp_ptr3),Y
+        INY
+        STY zp_cnt
+        ; Scale 60Hz ticks cleanly to ~8ms per step (snappy, zero game freeze!)
+        ASL A                   ; 2 * 3ms = 6ms per tick (clean continuous melody!)
+        TAX
+        JSR PlayToneStrict
+        LDY zp_cnt
+        JMP _af_c_lp
+_af_c_done:
+        LDA #$00
+        STA pending_sfx
+        STA sfx_idx
+        STA sfx_timer
         RTS
 
 ; =============================================================================
-; TITLE SCREEN & 1P/2P SELECT SCREENS (100% COLECOVISION BIOS FAITHFUL)
+; TITLE SCREEN & KONAMI "SELECT GAME OPTION" SCREEN
 ; =============================================================================
 ClearPageToBlack:
-        ; Clears page indicated by zp_page_off ($00 or $20)
         LDA #$00
         STA zp_ptr0
         LDA #$20
@@ -988,8 +1758,6 @@ ClearBothHGR:
         STA zp_page_off
         JMP ClearPageToBlack
 
-; Plot crisp white glyph `A` ($20..$5F) at tile row `X` (0..23), HGR col `Y` (0..39)
-; Preserves pal bit zp_pal ($80 or $00) onto zp_page_off!
 DrawCharTile:
         SEC
         SBC #$20
@@ -1001,7 +1769,6 @@ _dct_ok:
         ASL A
         ASL A
         STA zp_ptr2
-        ; Wait 64*8 = 512 bytes (high bit goes into carry!)
         LDA #$00
         ROL A
         CLC
@@ -1018,7 +1785,7 @@ _dct_nc:
         ASL A
         ASL A
         ASL A
-        STA zp_tmp0             ; pixel y = row*8
+        STA zp_tmp0
         STY zp_col
         LDX #$00
 _dct_row:
@@ -1046,12 +1813,11 @@ _dct_st:
         BNE _dct_row
         RTS
 
-; Draw null-terminated string pointed by zp_ptr0 at row X, col Y with pal zp_pal
 DrawString:
-        STX zp_tmp1             ; row
-        STY zp_tmp2             ; col
+        STX zp_tmp1
+        STY zp_tmp2
         LDA #$00
-        STA zp_tmp3             ; str idx
+        STA zp_tmp3
 _ds_lp:
         LDY zp_tmp3
         LDA (zp_ptr0),Y
@@ -1072,7 +1838,6 @@ RunTitleScreen:
         JSR ClearPageToBlack
         BIT PAGE1
 
-        ; Draw Chunky Rainbow COLECOVISION Header Logo directly into HGR1 (y=26..49, 5 rainbow bands!)
         JSR DrawColecoLogo
 
         LDA #$80
@@ -1109,13 +1874,30 @@ RunTitleScreen:
         LDY #13
         JSR DrawString
 
-        ; Brief ~3 sec splash wait (skippable via any keypress or PB0)
-        LDX #180
+        LDA #<str_title5
+        STA zp_ptr0
+        LDA #>str_title5
+        STA zp_ptr0+1
+        LDX #21
+        LDY #10
+        JSR DrawString
+
+        ; Play exact ColecoVision $8E+$8F 2-voice Park theme (skippable by any key or PB0!)
+        JSR PlayTitle2V
+        LDA quit_requested
+        BNE _ts_done
+
+        LDX #60
 _ts_wait:
         JSR WaitFrameDelay
         LDA KBD
         BPL _ts_nop
         BIT KBDSTRB
+        AND #$7F
+        CMP #$1B
+        BNE _ts_done
+        LDA #$01
+        STA quit_requested
         RTS
 _ts_nop:
         BIT PB0
@@ -1126,22 +1908,19 @@ _ts_done:
         RTS
 
 DrawColecoLogo:
-        ; Stamp 5x5 rainbow bitmap for "COLECOVISION" across x=40..231 (12 chars * 16px, 3px blocks!)
-        ; Using pre-encoded compact horizontal band bytes directly on HGR1 rows 26..49!
         LDX #$00
 _dcl_band:
         LDA logo_band_y0,X
         BEQ _dcl_done
-        STA zp_tmp0             ; start y
+        STA zp_tmp0
         LDA logo_band_h,X
-        STA zp_tmp1             ; height 4
+        STA zp_tmp1
 _dcl_row:
         LDY zp_tmp0
         LDA hgr_y_lo,Y
         STA zp_scr
         LDA hgr_y_hi,Y
         STA zp_scr+1
-        ; Copy 28 bytes from logo_band_X onto cols 5..32!
         STX zp_tmp2
         LDA logo_row_lo,X
         STA zp_ptr0
@@ -1178,15 +1957,15 @@ _rss_redraw:
         STA game_mode
         LDA #$00
         STA zp_page_off
-        ; Fill entire screen Royal Blue ($D5 even, $AA odd)
-        LDX #$00
+        ; Fill playfield columns 4..35 Royal Blue ($D5 even, $AA odd), clean black borders 0..3 & 36..39!
+        JSR ClearPageToBlack
+        LDX #16
 _rss_y:
-        LDY zp_col
         LDA hgr_y_lo,X
         STA zp_scr
         LDA hgr_y_hi,X
         STA zp_scr+1
-        LDY #$00
+        LDY #4
 _rss_c:
         TYA
         AND #$01
@@ -1198,13 +1977,13 @@ _rss_od:
 _rss_st:
         STA (zp_scr),Y
         INY
-        CPY #40
+        CPY #36
         BNE _rss_c
         INX
-        CPX #192
+        CPX #176
         BNE _rss_y
 
-        ; Clear crisp dark panel inside rows 3..18, cols 4..35 (y=24..151)
+        ; Crisp Konami dark inner panel (rows 3..20, cols 5..34 -> y=24..167)
         LDX #24
 _rss_bx:
         LDA hgr_y_lo,X
@@ -1214,67 +1993,155 @@ _rss_bx:
         LDA #$00
         CPX #26
         BEQ _rss_line
-        CPX #149
+        CPX #165
         BNE _rss_fill
 _rss_line:
         LDA #$FF
 _rss_fill:
-        LDY #4
+        LDY #5
 _rss_bc:
         STA (zp_scr),Y
         INY
-        CPY #36
+        CPY #35
         BNE _rss_bc
         INX
-        CPX #152
+        CPX #168
         BNE _rss_bx
 
-        ; Sharp white strings inside panel
+        ; Authentic Konami "SELECT GAME OPTION" + HUD preview + Controls legend!
         LDA #$80
         STA zp_pal
+        LDA #<str_sel0
+        STA zp_ptr0
+        LDA #>str_sel0
+        STA zp_ptr0+1
+        LDX #5
+        LDY #9
+        JSR DrawString
+
         LDA #<str_sel1
         STA zp_ptr0
         LDA #>str_sel1
         STA zp_ptr0+1
-        LDX #5
-        LDY #6
-        JSR DrawString
-
-        LDA #<str_sel2
-        STA zp_ptr0
-        LDA #>str_sel2
-        STA zp_ptr0+1
         LDX #8
-        LDY #8
+        LDY #11
         JSR DrawString
 
         LDA #<str_sel3
         STA zp_ptr0
         LDA #>str_sel3
         STA zp_ptr0+1
-        LDX #12
-        LDY #13
+        LDX #11
+        LDY #14
         JSR DrawString
 
         LDA #<str_sel4
         STA zp_ptr0
         LDA #>str_sel4
         STA zp_ptr0+1
-        LDX #15
-        LDY #13
+        LDX #13
+        LDY #14
         JSR DrawString
 
+        LDA #<str_sel5
+        STA zp_ptr0
+        LDA #>str_sel5
+        STA zp_ptr0+1
+        LDX #17
+        LDY #7
+        JSR DrawString
+
+        LDA #<str_sel6
+        STA zp_ptr0
+        LDA #>str_sel6
+        STA zp_ptr0+1
+        LDX #19
+        LDY #8
+        JSR DrawString
+
+        ; Stamp cute Happy Cabbage Patch face on left (col 8) & Cheering face on right (col 29)!
+        LDY #8
+        LDA #15
+        JSR _rss_draw_face
+        LDY #29
+        LDA #19
+        JSR _rss_draw_face
+        JMP _rss_faces_done
+
+_rss_draw_face:
+        STY zp_col
+        TAX
+        LDA game_spr_data_lo,X
+        STA zp_src
+        LDA game_spr_data_hi,X
+        STA zp_src+1
+        LDX #$00
+        LDA #86
+        STA zp_tmp0
+        LDA #$00
+        STA zp_tmp1
+_rss_face:
+        LDY zp_tmp0
+        LDA hgr_y_lo,Y
+        STA zp_scr
+        LDA hgr_y_hi,Y
+        STA zp_scr+1
+        LDY zp_tmp1
+        LDA (zp_src),Y
+        ORA #$80
+        LDY zp_col
+        STA (zp_scr),Y
+        LDY zp_tmp1
+        INY
+        LDA (zp_src),Y
+        ORA #$80
+        LDY zp_col
+        INY
+        STA (zp_scr),Y
+        LDY zp_tmp1
+        INY
+        INY
+        LDA (zp_src),Y
+        ORA #$80
+        LDY zp_col
+        INY
+        INY
+        STA (zp_scr),Y
+        INC zp_tmp0
+        LDA zp_tmp1
+        CLC
+        ADC #$03
+        STA zp_tmp1
+        INX
+        CPX #16
+        BNE _rss_face
+        RTS
+
+_rss_faces_done:
+
         BIT PAGE1
-        LDA #240                ; ~4s idle before launching Coleco Attract Mode Demo
+        LDA #$00
+        STA zp_vis_page
+        LDA #240
         STA demo_idle_cnt
 _rss_wait:
         INC rng_state
         LDA KBD
         BPL _rss_chk_pb
-        BIT KBDSTRB
+        STA KBDSTRB
         AND #$7F
 _rss_key:
+        CMP #$1B                ; ESC -> Quit cleanly to DOS/HELLO!
+        BNE _rss_not_esc
+        LDA #$01
+        STA quit_requested
+        RTS
+_rss_not_esc:
         CMP #'1'
+        BEQ _rss_1p
+        CMP #'3'
+        BEQ _rss_1p
+        CMP #'4'
         BEQ _rss_1p
         CMP #' '
         BEQ _rss_1p
@@ -1284,85 +2151,300 @@ _rss_key:
         BEQ _rss_2p
         CMP #'5'
         BEQ _rss_2p
+        CMP #'6'
+        BEQ _rss_2p
+        CMP #'7'
+        BEQ _rss_2p
+        CMP #'8'
+        BEQ _rss_2p
+        CMP #'M'
+        BEQ _rss_mute
+        CMP #'m'
+        BNE _rss_wait
+_rss_mute:
+        LDA mute_bgm
+        EOR #$01
+        STA mute_bgm
         JMP _rss_wait
 _rss_chk_pb:
         BIT PB0
-        BMI _rss_1p
+        BMI _rss_pb1
+        BIT PB1
+        BMI _rss_pb2
         JSR WaitFrameDelay
         DEC demo_idle_cnt
         BNE _rss_wait
         JSR RunAttractDemo
-        ; If Attract Demo returned a keystroke in A (!=0), process it right away; else redraw menu!
-        BNE _rss_key
+        LDA quit_requested
+        BNE _rss_rts
+        ; Always restore Page 1 and freshly redraw SELECT GAME OPTION after Demo!
         JMP _rss_redraw
+_rss_pb1:
+        JSR TryEnableJoystick
+        JMP _rss_1p
+_rss_pb2:
+        JSR TryEnableJoystick
+        JMP _rss_2p
 _rss_1p:
         LDA #$00
         STA two_player
+_rss_rts:
         RTS
 _rss_2p:
         LDA #$01
         STA two_player
         RTS
 
+; =============================================================================
+; MULTI-SCENE KONAMI ATTRACT DEMO WITH REACTIVE AUTO-PILOT AI
+; =============================================================================
+demo_scenes_tbl:
+        .byte $01, $09, $03, $06 ; Pond+Vines, 3D Bollards, Super-Bounce Springs, Sunset Puddles!
+
+DrawDemoBadgeBothPages:
+        LDA zp_page_off
+        PHA
+        LDA #$80
+        STA zp_pal
+        LDA #$00
+        STA zp_page_off
+        JSR _ddb_one
+        LDA #$20
+        STA zp_page_off
+        JSR _ddb_one
+        PLA
+        STA zp_page_off
+        RTS
+_ddb_one:
+        LDA #'D'
+        LDX #2
+        LDY #18
+        JSR DrawCharTile
+        LDA #'E'
+        LDX #2
+        LDY #19
+        JSR DrawCharTile
+        LDA #'M'
+        LDX #2
+        LDY #20
+        JSR DrawCharTile
+        LDA #'O'
+        LDX #2
+        LDY #21
+        JMP DrawCharTile
+
 RunAttractDemo:
-        ; Animated Coleco Attract Mode ($98CA): showcases Anna running, jumping & grabbing Vine 1 over Pond (SCENE-01)!
+        LDA #$00
+        STA demo_idle_cnt       ; Showcase index 0..2
+_rad_next_sc:
         JSR InitPlayerDefaults
-        LDA #$01
+        LDX demo_idle_cnt
+        LDA demo_scenes_tbl,X
         STA p_scene_bin
-        STA p_scene_bcd
         LDA #$08
         STA p_spawn_x
         LDA #$00
         STA game_mode
         STA demo_timer
+        STA pending_sfx
         JSR EnterScene
+        JSR DrawDemoBadgeBothPages
+
 _rad_loop:
         INC frame_cnt
         INC rng_state
         LDA KBD
         BPL _rad_pb
-        BIT KBDSTRB
+        STA KBDSTRB
         AND #$7F
-        BNE _rad_retk
-        LDA #' '
-_rad_retk:
+        CMP #$1B
+        BNE _rad_any_exit
+        LDA #$01
+        STA quit_requested
         RTS
 _rad_pb:
         BIT PB0
-        BPL _rad_step
-        LDA #'1'
+        BMI _rad_pb_exit
+        BIT PB1
+        BPL _rad_ai
+_rad_pb_exit:
+        JSR TryEnableJoystick
+_rad_any_exit:
+        LDA #$00
+        STA pending_sfx
+        STA zp_vis_page
+        STA zp_page_off
+        BIT PAGE1
         RTS
-_rad_step:
-        ; Scripted demo input matching Coleco attract timing on S01
+
+_rad_ai:
+        ; Reactive Demo Auto-Pilot AI: watches vines, bollards, springs, balls & obstacles!
         LDA #$00
         STA joy_key_dir
         STA jump_latched
         STA down_latched
+
+        LDA anna_state
+        CMP #$0F                ; If hit by random fish/bee -> advance cleanly to next demo scene!
+        BNE _rad_no_die
+        JMP _rad_adv_sc
+_rad_no_die:
+        LDA scene_exit_flag
+        BEQ _rad_no_ex
+        JMP _rad_adv_sc
+_rad_no_ex:
         LDA demo_timer
-        CMP #195
-        BCS _rad_exit
-        CMP #120
-        BCS _rad_swing_exit
-        CMP #68
-        BCC _rad_run1
-        CMP #72
-        BCS _rad_on_vine
-        ; Frames 68..71: Jump + Right onto Vine 1
+        CMP #215
+        BCC _rad_tm_ok
+        JMP _rad_adv_sc
+_rad_tm_ok:
+
+        LDA anna_state
+        CMP #$02                ; Hanging on Vine?
+        BNE _rad_not_vine
+        LDA vine_grab_id
+        BNE _rad_v2
+        ; On Vine 1: wait until near right apex ($66+) AND Vine 2 is within $7C..$9E!
+        LDA anna_x
+        CMP #$66
+        BCC _rad_v_wait
+        LDA vine2_tx
+        CMP #$9E
+        BCC _rad_vj
+_rad_v_wait:
+        JMP _rad_tick
+_rad_v2:
+        ; On Vine 2: wait until swung past pond right bank ($BA+), then leap onto land!
+        LDA anna_x
+        CMP #$BA
+        BCS _rad_vj
+        JMP _rad_tick
+_rad_vj:
+        JMP _rad_do_jmp
+
+_rad_not_vine:
+        CMP #$03                ; Bouncing on Springs: normal 32px bounce ($20/spring) chains all 4 springs!
+        BNE _rad_chk_air
+        LDA #$01
+        STA joy_key_dir
+        ; Trigger 88px Super Bounce ONLY on last spring ($A0) or under Apple!
+        LDA anna_x
+        CMP #$9C
+        BCC _rad_v_wait
+        LDA #$01
+        STA jump_latched
+        STA spring_jmp_req
+        JMP _rad_tick
+_rad_chk_air:
+        CMP #$01                ; Mid-air jump: steer Right cleanly!
+        BNE _rad_ground
+        LDA #$01
+        STA joy_key_dir
+        JMP _rad_tick
+
+_rad_ground:
+        ; Default: run Right, unless waiting at Pond edge for Vine 1!
+        LDA #$01
+        STA joy_key_dir
+
+        ; 1. Pond ($80): pause at water's edge ($30..$35) until Vine 1 is at left ($1C..$2E) swinging right!
+        LDA cur_f1
+        BPL _rad_chk_bol
+        LDA anna_state
+        CMP #$05                ; On Lilypad -> jump right onto bank!
+        BEQ _rad_vj
+        LDA anna_x
+        CMP #$30
+        BCC _rad_chk_ball
+        CMP #$B8
+        BCS _rad_chk_ball
+        LDA vine1_phase
+        AND #$0F
+        CMP #$03                ; Phases 0, 1, 2: Vine 1 swinging right across $1C..$36!
+        BCC _rad_vj
+        LDA #$00                ; Wait patiently at bank edge!
+        STA joy_key_dir
+        JMP _rad_tick
+
+_rad_chk_bol:
+        ; 2. 5 Colored Bollards ($10 at $30,$50,$70,$90,$B0): jump at $1E, then hop immediately at +$02 on each bollard!
+        LDA cur_f1
+        AND #$10
+        BEQ _rad_chk_spr
+        LDA anna_x
+        CMP #$1E
+        BCC _rad_chk_ball
+        CMP #$C2
+        BCS _rad_chk_ball
+        LDA anna_state
+        BEQ _rad_do_jmp
+        LDA anna_x
+        SEC
+        SBC #$30
+        AND #$1F
+        CMP #$02
+        BCS _rad_do_jmp
+        JMP _rad_tick
+
+_rad_chk_spr:
+        ; 3. 4 Springs ($04 at $40,$60,$80,$A0): jump from $24 onto Spring 0 ($46)!
+        LDA cur_f1
+        AND #$04
+        BEQ _rad_chk_pud
+        LDA anna_x
+        CMP #$24
+        BCC _rad_chk_ball
+        CMP #$38
+        BCS _rad_chk_ball
         LDA #$01
         STA joy_key_dir
         STA jump_latched
         JMP _rad_tick
-_rad_on_vine:
-        ; Swinging smoothly on vine, jump off at frame 120
+
+_rad_chk_pud:
+        ; 4. 5 Puddles ($01 at $30,$50,$70,$90,$B0): hurdle cleanly from $1C..$2F before every puddle!
+        LDA cur_f1
+        AND #$01
+        BEQ _rad_chk_ball
+        LDA anna_x
+        CMP #$1C
+        BCC _rad_chk_ball
+        CMP #$B0
+        BCS _rad_chk_ball
+        SEC
+        SBC #$1C
+        AND #$1F
+        CMP #$14
+        BCC _rad_do_jmp
+
+_rad_chk_ball:
+        ; 5. Dodge rolling/bouncing Ball 0 (only when on flat ground)!
+        LDA ball_active
+        BEQ _rad_chk_haz
+        LDA ball_x
+        SEC
+        SBC anna_x
+        CMP #$14
+        BCC _rad_do_jmp
+
+_rad_chk_haz:
+        ; 6. Jump over Stump or Campfire!
+        LDA cur_f1
+        AND #$60
+        BEQ _rad_tick
+        LDA hazard_x
+        SEC
+        SBC anna_x
+        CMP #$12
+        BCC _rad_do_jmp
         JMP _rad_tick
-_rad_swing_exit:
-        CMP #124
-        BCS _rad_run1
-        LDA #$01
-        STA jump_latched
-_rad_run1:
+
+_rad_do_jmp:
         LDA #$01
         STA joy_key_dir
+        STA jump_latched
+        STA spring_jmp_req
+
 _rad_tick:
         JSR UpdateSceneOverlays
         JSR UpdateAnna
@@ -1370,10 +2452,16 @@ _rad_tick:
         JSR RenderHiddenFrame
         JSR WaitFrameDelay
         INC demo_timer
-        BNE _rad_loop
-_rad_exit:
-        LDA #$00
-        RTS
+        JMP _rad_loop
+
+_rad_adv_sc:
+        INC demo_idle_cnt
+        LDA demo_idle_cnt
+        CMP #$04
+        BCC _rad_go_nx
+        JMP _rad_any_exit
+_rad_go_nx:
+        JMP _rad_next_sc
 
 ; =============================================================================
 ; NEW GAME & 2P INITIALIZATION
@@ -1383,8 +2471,9 @@ InitPlayerDefaults:
         STA p_lives
         LDA #$01
         STA p_stage_bcd
+        LDA #$01
+        STA p_1up_hi            ; Triggers 1UP at $02 (20,000 pts), then every +20,000!
         LDA #$00
-        STA p_1up_hi
         STA p_entry_dir
         STA p_scene_bin
         STA p_scene_bcd
@@ -1441,30 +2530,52 @@ ContinueNextStage:
         STA pending_sfx
         STA sfx_idx
         STA sfx_timer
+        STA bgm_idx
+        STA bgm_timer
+        STA bgm_st
+        STA bgm_prev_v2
+        STA hud_face_ov
+        LDA #$FF
+        STA bgm_prev_v1         ; Force event 0 to latch immediately on Mockingboard!
+        LDA #$01
+        STA bgm_y
+        STA bgm_x
         LDA #$3A
         STA p_time_val
 
         JSR EnterScene
-        ; Play Stage Start Music ($9C) while complete scene is already visible!
-        LDA #<mus_9c
+        ; Play 2-Voice Stage Start Fanfare ($9C) while complete scene is visible!
+        LDA #<mus2_9c
         STA zp_ptr3
-        LDA #>mus_9c
+        LDA #>mus2_9c
         STA zp_ptr3+1
-        JSR PlayJingle
+        JSR PlayJingle2V
+        LDA quit_requested
+        BEQ GameFrameLoop
+        RTS
 
 GameFrameLoop:
         INC frame_cnt
         INC rng_state
 
         JSR ReadInput
+        LDA quit_requested
+        BEQ _gfl_no_quit
+        RTS
+_gfl_no_quit:
         LDA paused_flag
         BEQ _gfl_run
-        ; Wait on pause!
+        JSR MB_Silence
         JSR WaitFrameDelay
         JMP GameFrameLoop
 
 _gfl_run:
-        ; Check Game Over / Death / Stage Clear?
+        ; Blink active 1P / 2P label every 16 frames like Coleco $8784!
+        LDA frame_cnt
+        AND #$0F
+        BNE _gfl_noblink
+        JSR BlinkActivePlayerBothPages
+_gfl_noblink:
         LDA anna_state
         CMP #$0F
         BEQ _gfl_dying
@@ -1473,72 +2584,96 @@ _gfl_run:
         LDA scene_exit_flag
         BNE _gfl_next_scene
 
-        ; 1. Update Time Gauge
         JSR UpdateTimeBar
-        ; 2. Update Vines & Stepping Piers & Animated Fire tiles
+        LDA anna_state
+        CMP #$0F
+        BEQ _gfl_dying
         JSR UpdateSceneOverlays
-        ; 3. Update Anna Physics
         JSR UpdateAnna
-        ; 4. Update Active Enemies (Bee, Balls, Fish, Burrs, Raft, Flame, Popups)
         JSR UpdateEnemies
-        ; 5. Render Dirty Diff + Sprites onto Hidden HGR Page and Page-Flip!
         JSR RenderHiddenFrame
-        ; 6. Audio step + steady frame pacer
         JSR AudioFrameStep
-        JSR WaitFrameDelay
         JMP GameFrameLoop
 
 _gfl_next_scene:
-        ; Transition left/right between scenes cleanly ($8420)
         JSR DoSceneTransition
         JSR EnterScene
         JMP GameFrameLoop
 
 _gfl_dying:
         JSR RunDeathAnim
+        LDA quit_requested
+        BNE _gfl_q_rts
         JSR HandleAnnaDeath
+        LDA quit_requested
+        BNE _gfl_q_rts
         LDA game_mode
-        CMP #$04                  ; Game Over triggered?
+        CMP #$04
         BNE _gfl_alive
-        RTS                       ; Return to MainLoop -> Title/Select
+_gfl_q_rts:
+        RTS
 _gfl_alive:
         JSR EnterScene
         JMP GameFrameLoop
 
 _gfl_stage_clear:
         JSR HandleStageClear
+        LDA quit_requested
+        BNE _gfl_q_rts
         LDA p_stage_bcd
-        BEQ _gfl_all_clear
+        BEQ _gfl_all_clear      ; Exact ColecoVision $82F2: wrap $99->$00 -> All Stage Clear!
         JMP ContinueNextStage
 _gfl_all_clear:
         JSR RunAllStageClear
         RTS
 
 ; =============================================================================
-; INPUT DRIVER (KEYBOARD MOMENTUM + PADDLE/JOYSTICK + PAUSE/MUTE)
+; CALIBRATED INPUT DRIVER (APPLE II+/IIe SAFE KEYBOARD + AUTO-ACTIVATED JOYSTICK)
 ; =============================================================================
-DetectJoystick:
-        LDA #$00
-        STA has_joystick
-        BIT PTRIG
-        LDY #128
-_dj_w:  DEY
-        BNE _dj_w
-        ; Wait up to ~200us; if paddle goes low right around mid-range, joystick exists
+; Constant-time 24-cycle/iter dual paddle reader:
+;   0 = min, 59 = dead-center (128), 117 = max (255), 160 = disconnected/open port!
+ReadDualPaddles:
         LDX #$00
-_dj_lp:
+        LDY #$00
+        BIT PTRIG
+_rdp_lp:
+        LDA PADDL0              ; 4
+        BPL _rdp_x0             ; 2 / 3
+        INX                     ; 2
+        BNE _rdp_y              ; 3  -> 11 cyc
+_rdp_x0:
+        NOP                     ; 2
+        NOP                     ; 2  -> 11 cyc (constant whether X finished or not!)
+_rdp_y:
+        LDA PADDL1              ; 4
+        BPL _rdp_y0             ; 2 / 3
+        INY                     ; 2
+        CPY #160                ; 2
+        BCC _rdp_lp             ; 3  -> 13 cyc -> 24 cycles/iter exact!
+        RTS
+_rdp_y0:
+        CPX #160
+        BCS _rdp_rts
         LDA PADDL0
-        BPL _dj_done
-        INX
-        CPX #240
-        BNE _dj_lp
-        RTS                     ; Maxed 240+ -> floating open port (no paddle!)
-_dj_done:
-        CPX #20
-        BCC _dj_no              ; Grounded -> ignore
+        BMI _rdp_lp
+_rdp_rts:
+        RTS
+
+; Enables analog joystick ONLY if a real connected paddle/stick is within 8..135!
+TryEnableJoystick:
+        JSR ReadDualPaddles
+        CPX #8
+        BCC _tej_no
+        CPX #135
+        BCS _tej_no
+        CPY #8
+        BCC _tej_no
+        CPY #135
+        BCS _tej_no
         LDA #$01
         STA has_joystick
-_dj_no: RTS
+_tej_no:
+        RTS
 
 ReadInput:
         LDA #$00
@@ -1548,11 +2683,22 @@ ReadInput:
         ; 1. Keyboard Check ($C000)
         LDA KBD
         BMI _ri_kbd
-        JMP _ri_joy
+        JMP _ri_joy_hold
 _ri_kbd:
-        BIT KBDSTRB
+        PHA
+        STA KBDSTRB
+        PLA
         AND #$7F
-        ; Uppercase alpha for convenience
+        CMP #$1B                ; ESC -> Quit cleanly back to menu!
+        BNE _ri_not_esc
+        LDA #$01
+        STA quit_requested
+        RTS
+_ri_not_esc:
+        CMP #$0A                ; DownArrow ($0A) checked before uppercase conversion
+        BNE _ri_not_da
+        JMP _ri_down_key
+_ri_not_da:
         CMP #'a'
         BCC _ri_upok
         CMP #'z'+1
@@ -1571,12 +2717,38 @@ _ri_not_p:
         LDA mute_bgm
         EOR #$01
         STA mute_bgm
-        JMP _ri_joy
+        JMP _ri_joy_hold
 _ri_not_m:
-        ; Left: LeftArrow($08), A, J
+        CMP #'I'                ; Hidden cheat key 'I'/'i': toggle infinite lives!
+        BNE _ri_not_inf
+        LDA inf_lives
+        EOR #$01
+        STA inf_lives
+        BEQ _ri_inf_off
+        LDA #$0A                ; Crisp chime = ON
+        BNE _ri_inf_sfx
+_ri_inf_off:
+        LDA #$01                ; Short blip = OFF
+_ri_inf_sfx:
+        JSR QueueSFX
+        JMP _ri_joy_hold
+_ri_not_inf:
+        LDX paused_flag
+        BEQ _ri_move_keys
+        CMP #'Q'
+        BNE _ri_ret_p
+        LDA #$01
+        STA quit_requested
+_ri_ret_p:
+        RTS
+
+_ri_move_keys:
+        ; Left: LeftArrow($08), A, Q, J
         CMP #$08
         BEQ _ri_left
         CMP #'A'
+        BEQ _ri_left
+        CMP #'Q'
         BEQ _ri_left
         CMP #'J'
         BEQ _ri_left
@@ -1587,70 +2759,89 @@ _ri_not_m:
         BEQ _ri_right
         CMP #'L'
         BEQ _ri_right
-        ; Jump: Space, UpArrow($0B), W, I, Z
+        ; Jump: Space, UpArrow($0B), W, Z ('I' reserved for hidden infinite lives toggle)
         CMP #' '
         BEQ _ri_jump
         CMP #$0B
         BEQ _ri_jump
         CMP #'W'
         BEQ _ri_jump
-        CMP #'I'
-        BEQ _ri_jump
         CMP #'Z'
         BEQ _ri_jump
-        ; Down / Drop / Stop: DownArrow($0A), S, K
-        CMP #$0A
-        BEQ _ri_down
+        ; Down / Drop / Stop: S, K, X
         CMP #'S'
-        BEQ _ri_down
+        BEQ _ri_down_key
         CMP #'K'
-        BEQ _ri_down
-        ; Stop walk cleanly on X
+        BEQ _ri_down_key
         CMP #'X'
-        BNE _ri_joy
+        BNE _ri_joy_hold
         LDA #$00
+        STA has_joystick
         STA joy_key_timer
         STA joy_key_dir
-        JMP _ri_joy
+        RTS
+
 _ri_left:
+        LDA #$00
+        STA has_joystick        ; Keyboard press disables mouse-joystick interference!
         LDA #$02
         STA joy_key_dir
-        LDA #16
+        LDA #5
         STA joy_key_timer
-        JMP _ri_joy
+        RTS
 _ri_right:
+        LDA #$00
+        STA has_joystick
         LDA #$01
         STA joy_key_dir
-        LDA #16
+        LDA #5
         STA joy_key_timer
-        JMP _ri_joy
+        RTS
 _ri_jump:
+        LDA #$00
+        STA has_joystick
         LDA #$01
         STA jump_latched
-        ; Preserve walking momentum across jump key press!
+        STA spring_jmp_req
         LDA joy_key_dir
-        BEQ _ri_joy
-        LDA #16
+        BEQ _ri_jmp_rts
+        LDA #5
         STA joy_key_timer
-        JMP _ri_joy
-_ri_down:
-        LDA #$01
-        STA down_latched
+_ri_jmp_rts:
+        RTS
+_ri_down_key:
         LDA #$00
+        STA has_joystick
         STA joy_key_timer
         STA joy_key_dir
+        LDA #$01
+        STA down_latched
+        RTS
 
-_ri_joy:
-        ; Momentum decay on keyboard tap/hold
-        LDA joy_key_timer
+_ri_joy_hold:
+        ; Only read $C010 bit 7 (AKD) on genuine Apple //e ($90E1 == 1)!
+        LDA joy_key_dir
         BEQ _ri_analog
+        LDA $90E1
+        BEQ _ri_decay           ; On Apple II/II+, never read floating $C010 video bus!
+        LDA has_joystick
+        BNE _ri_decay           ; In Joystick mode, stick position controls walk directly!
+        LDA KBDSTRB
+        BPL _ri_decay           ; Key physically released -> stop cleanly!
+        LDA #2
+        STA joy_key_timer
+        JMP _ri_analog
+_ri_decay:
+        LDA joy_key_timer
+        BEQ _ri_clr_dir
         DEC joy_key_timer
         BNE _ri_analog
+_ri_clr_dir:
         LDA #$00
         STA joy_key_dir
 
 _ri_analog:
-        ; Hardware Button 0/1 (Open/Solid Apple) allow Jump while holding Arrow keys!
+        ; Pushbuttons PB0 / PB1 = Jump & auto-activate connected Joystick!
         BIT PB0
         BMI _ri_pb_jmp
         BIT PB1
@@ -1658,44 +2849,78 @@ _ri_analog:
 _ri_pb_jmp:
         LDA #$01
         STA jump_latched
+        STA spring_jmp_req
+        LDA has_joystick
+        BNE _ri_no_pb
+        JSR TryEnableJoystick
 _ri_no_pb:
         LDA has_joystick
         BEQ _ri_done
-        BIT PTRIG
-        LDX #$00
-_ria_x: LDA PADDL0
-        BPL _ria_xd
-        INX
-        CPX #200
-        BNE _ria_x
-_ria_xd:
-        CPX #55
+        JSR ReadDualPaddles
+        ; Ignore if paddle disconnected at runtime (>= 148)
+        CPX #148
+        BCS _ri_discon
+        ; Calibrated 24-cyc/iter X axis (Center = 59, Wide Deadzone = 32..86!)
+        CPX #32
         BCS _ria_xr
         LDA #$02
         STA joy_key_dir
-        LDA #2
+        LDA #1
         STA joy_key_timer
-        JMP _ri_done
+        JMP _ria_ychk
 _ria_xr:
-        CPX #160
-        BCC _ri_done
+        CPX #87
+        BCC _ria_xmid
         LDA #$01
         STA joy_key_dir
-        LDA #2
+        LDA #1
         STA joy_key_timer
+        JMP _ria_ychk
+_ria_xmid:
+        ; Stick centered -> stop walking immediately!
+        LDA #$00
+        STA joy_key_dir
+        STA joy_key_timer
+_ria_ychk:
+        ; Y axis (Center = 59, max = 117): reduced sensitivity (< 14 = Up Jump, > 105 = Down Drop)
+        CPY #14
+        BCS _ria_ydn
+        LDA joy_jump_prev
+        BNE _ri_done
+        LDA #$01
+        STA joy_jump_prev
+        STA jump_latched
+        STA spring_jmp_req
+        RTS
+_ria_ydn:
+        LDA #$00
+        STA joy_jump_prev
+        CPY #105
+        BCC _ri_done
+        CPY #148
+        BCS _ri_done
+        LDA #$01
+        STA down_latched
 _ri_done:
+        RTS
+_ri_discon:
+        LDA #$00
+        STA has_joystick
+        STA joy_key_dir
         RTS
 
 ; =============================================================================
-; SCENE BUILDER (RECONSTRUCTS ALL 32+ SCENES 100% EXACTLY)
+; SCENE BUILDER (RECONSTRUCTS ALL 32+ SCENES 100% AUTHENTICALLY)
 ; =============================================================================
 BinToBCD:
-        ; Converts binary 0..255 in A to (A % 100) BCD byte $00..$99 in A (Coleco $8491)
+        LDX #$00
+        STX p_scene_h
 _btb_100:
         CMP #100
         BCC _btb_10_init
         SEC
         SBC #100
+        INC p_scene_h
         JMP _btb_100
 _btb_10_init:
         LDX #$00
@@ -1717,11 +2942,13 @@ _btb_ok:
         RTS
 
 EnterScene:
+        LDA #$00
+        STA hud_face_ov
         LDA p_scene_bin
         JSR BinToBCD
         STA p_scene_bcd
 
-        ; Compute f1 / f2 flags exactly per Coleco $9BC6..$9C0E!
+        ; Compute f1 / f2 flags per Coleco $9BC6..$9C0E
         LDA p_scene_bin
         AND #$1F
         TAX
@@ -1763,7 +2990,7 @@ _es_st4:
         LDA #$80
         STA cur_f2
 _es_fg:
-        ; Choose base template (0..3 Forest, 4..9 Sunset) per Coleco $9C29!
+        ; Choose base template (0..3 Forest, 4..9 Sunset) per Coleco $9C29
         LDA p_scene_bin
         AND #$02
         BEQ _es_forest
@@ -1773,7 +3000,6 @@ _es_fg:
         LDA cur_f2
         AND #$08
         BNE _es_forest
-        ; Sunset: var57 = (p_scene_bin >> 2) & 3
         LDA p_scene_bin
         LSR A
         LSR A
@@ -1813,12 +3039,12 @@ _es_tpl_go:
 _rle_lp:
         LDA (zp_ptr0),Y
         BEQ _rle_done
-        TAX                     ; count
+        TAX
         INY
         BNE _rle_y1
         INC zp_ptr0+1
 _rle_y1:
-        LDA (zp_ptr0),Y         ; val
+        LDA (zp_ptr0),Y
         INY
         BNE _rle_y2
         INC zp_ptr0+1
@@ -1836,7 +3062,7 @@ _rle_w2:
         LDY zp_tmp0
         JMP _rle_lp
 _rle_done:
-        ; If (scene_bcd & $0F) == 0 -> Stamp BABYLAND PARK Gate & clear hazards ($9E8F)!
+        ; If (scene_bcd & $0F) == 0 -> Stamp BABYLAND PARK Gate & clear hazards ($9E8F)
         LDA p_scene_bcd
         AND #$0F
         BNE _es_features
@@ -1847,7 +3073,6 @@ _rle_done:
         JMP _es_haz_ok
 
 _es_features:
-        ; Apply Coleco procedural features in exact ROM order ($9C3D..$9E8E):
         ; 1. Pond (f1 & $80)
         LDA cur_f1
         BPL _es_chk_pud
@@ -1869,7 +3094,7 @@ _es_pud_lp:
         DEX
         BPL _es_pud_lp
 _es_chk_tr:
-        ; 3. Log Trench (f1 & $10)
+        ; 3. 5 Colored 3D Bollards (f1 & $10)
         LDA cur_f1
         AND #$10
         BEQ _es_chk_spr
@@ -1877,7 +3102,7 @@ _es_chk_tr:
         LDX #>trench_patch
         JSR ApplyStaticPatchList
 _es_chk_spr:
-        ; 4. Spring Pit (f1 & $04)
+        ; 4. 4 X-Coil Springs (f1 & $04)
         LDA cur_f1
         AND #$04
         BEQ _es_chk_stump
@@ -1895,7 +3120,7 @@ _es_spr_lp:
         DEX
         BPL _es_spr_lp
 _es_chk_stump:
-        ; 5. Tree Stump (f1 & $20, 3 tiles at col 18 if from left else col 10)
+        ; 5. Wooden Tree Stump (f1 & $20, 3 tiles at col 18 if from left else col 10)
         LDA cur_f1
         AND #$20
         BEQ _es_chk_piers
@@ -1942,11 +3167,9 @@ _es_cf_go:
         STA StaticMap + 15*32 + 1,Y
 _es_haz_ok:
 
-        ; Reset Entities & Anna Position
         JSR ResetSceneEntities
 
-        ; Render complete new scene (StaticMap + HUD + Vines + Lilypad + Anna + Enemies) onto CURRENT HIDDEN page first,
-        ; flip atomically (ZERO blank-actor flash!), then sync the other hidden page!
+        ; Atomic double-buffered scene reveal
         LDA #$00
         STA P1DirtyCnt
         STA P2DirtyCnt
@@ -1964,16 +3187,14 @@ _es_setoff:
         JSR ClearPageToBlack
         JSR DrawFullStaticToPage
         JSR DrawFullHUDToPage
-        JSR RenderHiddenFrame     ; Renders actors & atomically flips to new scene!
+        JSR RenderHiddenFrame
 
-        ; Now prepare the newly-hidden back page cleanly!
         JSR ClearPageToBlack
         JSR DrawFullStaticToPage
         JSR DrawFullHUDToPage
         RTS
 
 ApplyStaticPatchList:
-        ; Input: A=<list, X=>list; list of [dst_lo, dst_hi, count, bytes..., 0, 0]
         STA zp_ptr0
         STX zp_ptr0+1
 _aspl_blk:
@@ -2048,6 +3269,8 @@ ResetSceneEntities:
         STA stage_clear_flg
         STA anna_state
         STA anna_pose
+        STA slip_pose_tm
+        STA spring_jmp_req
         STA vine_release_tm
         STA vine_grab_id
         STA pop_timer
@@ -2064,12 +3287,11 @@ ResetSceneEntities:
         STA anna_x
         CMP #$08
         BEQ _rse_r
-        LDA #$01                ; Facing Left when entering from Right
+        LDA #$01
         JMP _rse_d
 _rse_r: LDA #$00
 _rse_d: STA anna_dir
 
-        ; Once-per-scene bonus point flags (0..7)
         LDX #$07
         LDA #$01
 _rse_pf:
@@ -2077,7 +3299,6 @@ _rse_pf:
         DEX
         BPL _rse_pf
 
-        ; Init Vines & Stepping Pier phase offsets nicely staggered!
         LDA #$00
         STA vine1_phase
         STA vine1_sub
@@ -2114,11 +3335,9 @@ _rse_pf:
         STA apple_x
 _rse_noap:
 
-        ; Lilypad ($58 + $B4) starts at $98 (moves $48..$98, Coleco $9AF0)
         LDA #$98
         STA raft_x
 
-        ; Hazard X for Campfire ($40) or Stump ($20)
         LDA cur_f1
         AND #$40
         BEQ _rse_chk_st
@@ -2147,7 +3366,6 @@ _rse_st_s:
         STA hazard_x
 
 _rse_balls:
-        ; Init 2 balls, 3 fish, 3 burrs, flame
         LDA #$00
         STA ball_active
         STA ball_active+1
@@ -2157,8 +3375,8 @@ _rse_balls:
         BEQ _rse_fish
         LDA #$01
         STA ball_active
-        LDA #$68
-        STA ball_y
+        LDA #$7A
+        STA ball_y              ; Start on ground ($7A), matching ColecoVision $A1D0 ($7E)!
         LDA p_spawn_x
         CMP #$08
         BNE _rse_bl_l
@@ -2213,23 +3431,37 @@ _rse_flp:
         RTS
 
 ; =============================================================================
-; TIME BAR, OVERLAYS (VINES, PIERS, CAMPFIRE)
+; TIME BAR (EXACT COLECO 60HZ PARITY + REAL TIME-OUT) & OVERLAYS
 ; =============================================================================
 UpdateTimeBar:
-        INC time_subdiv
-        BNE _utb_ok
+        ; +2 per 30fps frame = wraps every 128 frames (~4.27s = 256/60Hz on Coleco!)
+        LDA time_subdiv
+        CLC
+        ADC #$02
+        STA time_subdiv
+        BCC _utb_ok
         LDA p_time_val
         CMP #$02
-        BEQ _utb_ok
+        BEQ _utb_timeout
         DEC p_time_val
         JSR RedrawTimeBothPages
+        JMP _utb_ok
+_utb_timeout:
+        ; Time expired -> Anna collapses on Time-Out!
+        LDA #$0F
+        STA anna_state
+        LDA #$01
+        STA death_timer
+        LDA #$3A
+        STA p_time_val
+        RTS
 _utb_ok:
         LDA p_time_val
         CMP #$10
         BCS _utb_fine
         INC low_time_cnt
         LDA low_time_cnt
-        AND #$3F
+        AND #$1F                ; Warning chime every ~1s at 30fps
         BNE _utb_fine
         LDA #$0D
         JSR QueueSFX
@@ -2238,7 +3470,6 @@ _utb_fine:
 
 UpdateSceneOverlays:
         INC fire_anim
-        ; Vines ($02): Coleco $A020 subdivides ~9/60Hz (Vine 1) & ~11/60Hz (Vine 2)
         LDA cur_f1
         AND #$02
         BEQ _uso_pier
@@ -2260,7 +3491,6 @@ _uso_v2s:
 _uso_vtips:
         JSR UpdateVineTips
 _uso_pier:
-        ; Stepping Piers ($08): triangle wave 0..17
         LDA cur_f1
         AND #$08
         BEQ _uso_done
@@ -2273,7 +3503,7 @@ _uso_plp:
         BCC _uso_p1
         EOR #$FF
         CLC
-        ADC #35                 ; 35 - val = 17..3!
+        ADC #35
         AND #$1F
         CMP #18
         BCC _uso_p1
@@ -2303,7 +3533,6 @@ UpdateVineTips:
         RTS
 
 GetVinePhaseIdx:
-        ; A = phase -> returns X = frame index (0..8)
         AND #$0F
         CMP #$09
         BCC _gvpi_ok
@@ -2318,13 +3547,17 @@ _gvpi_ok:
         RTS
 
 ; =============================================================================
-; ANNA PHYSICS & COLLISIONS ($A6BC..$AE65)
+; ANNA PHYSICS, SUPER SPRING ($A400), JUMP-OVER BONUSES & COLLISIONS
 ; =============================================================================
 UpdateAnna:
         LDA vine_release_tm
         BEQ _ua_ns
         DEC vine_release_tm
 _ua_ns:
+        LDA slip_pose_tm
+        BEQ _ua_ns2
+        DEC slip_pose_tm
+_ua_ns2:
         LDA anna_state
         BNE _ua_not0
         JMP _ua_st0
@@ -2356,7 +3589,6 @@ _ua_ret_early:
         RTS
 
 _ua_st0:
-        ; Ground Walk ($A8D3..$A9BE)
         JSR MoveAnnaHoriz
         JSR CheckGroundHazards
         LDA anna_state
@@ -2365,7 +3597,6 @@ _ua_st0:
         JSR CheckStageClearGate
         LDA stage_clear_flg
         BNE _ua_ret0
-        ; Jump pressed -> Full 32px Coleco ground jump ($A9AD -> $AD81)!
         LDA jump_latched
         BEQ _ua_done0
         LDA #$01
@@ -2373,6 +3604,7 @@ _ua_st0:
         LDA #$00
         STA jmp_dir
         STA jmp_idx
+        STA spring_jmp_req
         LDA #$01
         STA anna_state
         LDA anna_y
@@ -2385,9 +3617,17 @@ _ua_ret0:
         RTS
 
 _ua_st1:
-        ; Jump / Fall
+        ; Jump / Fall + check Jump-Over Obstacle Bonuses!
+        LDA jump_latched
+        BEQ _ua_s1_step
+        LDA anna_y
+        CMP #$40
+        BCC _ua_s1_step
+        LDA #$01
+        STA spring_jmp_req
+_ua_s1_step:
         JSR StepJumpArc
-        ; Can grab vine while airborne (`TryGrabVine` skips only released vine while `vine_release_tm != 0`)
+        JSR CheckJumpOverBonus
         LDA cur_f1
         AND #$02
         BEQ _ua_s1_spr
@@ -2396,34 +3636,29 @@ _ua_st1:
         CMP #$02
         BEQ _ua_ret1
 _ua_s1_spr:
-        ; Check Spring bounce (`f1 & 4`)
         LDA cur_f1
         AND #$04
         BEQ _ua_s1_log
         JSR CheckSpringHit
         BCS _ua_ret1
 _ua_s1_log:
-        ; Check Log top landing (`f1 & $10`)
         LDA cur_f1
         AND #$10
         BEQ _ua_s1_pier
         JSR CheckLogLanding
         BCS _ua_ret1
 _ua_s1_pier:
-        ; Check Pier landing (`f1 & 8`)
         LDA cur_f1
         AND #$08
         BEQ _ua_s1_gnd
         JSR CheckPierLanding
         BCS _ua_ret1
 _ua_s1_gnd:
-        ; Ground clamp ($6C)
         LDA anna_y
         CMP #$6C
         BCC _ua_s1_col
         LDA #$6C
         STA anna_y
-        ; Check Raft or Pit/Pond under $6C!
         JSR CheckLandingDeathOrRaft
 _ua_s1_col:
         JMP CheckAnnaSATCollisions
@@ -2431,7 +3666,7 @@ _ua_ret1:
         RTS
 
 _ua_st2:
-        ; Hanging & Swinging on Vine ($AD94..$ADBA: anna_x = tip_x + 2 if R else +12)!
+        ; Hanging & Swinging on Vine
         LDA vine_grab_id
         BEQ _ua_s2_v1
         LDA vine2_ty
@@ -2455,7 +3690,6 @@ _ua_s2_sx:
         STA anna_x
         LDA down_latched
         BEQ _ua_s2_jmp
-        ; Drop straight down
         LDA #$02
         STA jmp_mode
         LDA #$01
@@ -2467,7 +3701,6 @@ _ua_s2_sx:
 _ua_s2_jmp:
         LDA jump_latched
         BEQ _ua_s2_col
-        ; Launch high upward & forward!
         LDA #$01
         STA jmp_mode
         LDA #$00
@@ -2490,12 +3723,21 @@ _ua_s2_col:
         JMP CheckAnnaSATCollisions
 
 _ua_st3:
-        ; High Spring Trampoline Bounce!
+        ; Spring Trampoline Bounce ($A818..$A87A): latch Jump when Y >= $40 for $A400 Super Bounce!
+        LDA jump_latched
+        BEQ _ua_s3_st
+        LDA anna_y
+        CMP #$40
+        BCC _ua_s3_st
+        LDA #$01
+        STA spring_jmp_req
+_ua_s3_st:
         JSR StepJumpArc
         LDA cur_f1
         AND #$04
         BEQ _ua_s3_c
         JSR CheckSpringHit
+        BCS _ua_s3_col
 _ua_s3_c:
         LDA anna_y
         CMP #$6C
@@ -2507,7 +3749,6 @@ _ua_s3_col:
         JMP CheckAnnaSATCollisions
 
 _ua_st4:
-        ; Standing on Stepping Pier! Move Y smoothly with pier!
         JSR MoveAnnaHoriz
         JSR UpdateAnnaOnPier
         LDA anna_state
@@ -2530,9 +3771,7 @@ _ua_s4_ret:
         RTS
 
 _ua_st5:
-        ; Riding Pond Raft!
         JSR MoveAnnaHoriz
-        ; Carry Anna with Raft direction
         LDA raft_dir
         BEQ _ua_s5_rl
         INC anna_x
@@ -2540,7 +3779,6 @@ _ua_st5:
 _ua_s5_rl:
         DEC anna_x
 _ua_s5_chk:
-        ; Still on full 32px Lilypad (`raft_x - 8 .. raft_x + 27`, span < $24)?
         LDA anna_x
         SEC
         SBC raft_x
@@ -2548,9 +3786,9 @@ _ua_s5_chk:
         ADC #$08
         CMP #$24
         BCC _ua_s5_ok
-        LDA #$0F                ; Fell in Pond!
+        LDA #$0F
         STA anna_state
-        LDA #$01
+        LDA #$02                ; Fell off Lilypad into Pond -> Water Splash ($99)!
         STA death_timer
         RTS
 _ua_s5_ok:
@@ -2569,12 +3807,9 @@ _ua_s5_col:
         JMP CheckAnnaSATCollisions
 
 _ua_st6:
-        ; Standing on Colored Log Top!
         JSR MoveAnnaHoriz
-        ; Check still over any log top (`$30..$BF`, 5 logs)
         JSR CheckStillOnLog
         BCS _ua_s6_jmp
-        ; Stepped off log -> Start falling!
         LDA #$02
         STA jmp_mode
         LDA #$01
@@ -2598,15 +3833,12 @@ _ua_s6_jmp:
         JSR QueueSFX
 _ua_s6_col:
         JMP CheckAnnaSATCollisions
-_ua_ret:
-        RTS
 
 MoveAnnaHoriz:
         LDA joy_key_dir
         BEQ _mah_idle
         CMP #$01
         BNE _mah_left
-        ; Move Right +2 Coleco px (~30fps = 1px/frame @ 60Hz!)
         LDA #$00
         STA anna_dir
         LDA anna_x
@@ -2632,7 +3864,7 @@ _mah_left:
         RTS
 _mah_step:
         LDA frame_cnt
-        AND #$03
+        AND #$01                ; Brisk 4-pose walk cycle!
         BNE _mah_ok
         INC anna_pose
         LDA anna_pose
@@ -2646,11 +3878,12 @@ _mah_idle:
         RTS
 
 StepJumpArc:
-        ; Also apply horizontal air movement!
         LDA joy_key_dir
         BEQ _sja_chk_rel
         CMP #$01
         BNE _sja_al
+        LDA #$00
+        STA anna_dir
         LDA anna_x
         CLC
         ADC #$02
@@ -2659,6 +3892,8 @@ StepJumpArc:
         STA anna_x
         JMP _sja_v
 _sja_al:
+        LDA #$01
+        STA anna_dir
         LDA anna_x
         SEC
         SBC #$02
@@ -2670,7 +3905,6 @@ _sja_chk_rel:
         LDA vine_release_tm
         CMP #$08
         BCC _sja_v
-        ; Launch glide after vine jump!
         LDA jmp_ctrl_x
         CMP #$01
         BNE _sja_gl2
@@ -2685,24 +3919,29 @@ _sja_gl2:
         SBC #$02
         STA anna_x
 _sja_v:
-        ; Double-step Coleco 60Hz curve table per ~30fps frame (`2` ticks of table!)
+        ; Double-step Coleco 60Hz jump curve per 30fps frame
         LDX #$02
 _sja_t2:
         STX zp_tmp3
         LDA jmp_mode
-        BNE _sja_hi
-        ; Low jump ($AD6F, 16 steps)
+        BNE _sja_m1
         LDY jmp_idx
         LDA jmp_low_tbl,Y
         JMP _sja_apply
-_sja_hi:
+_sja_m1:
         CMP #$02
         BEQ _sja_drop
+        CMP #$03
+        BEQ _sja_super
         LDY jmp_idx
         LDA jmp_hi_tbl,Y
         JMP _sja_apply
+_sja_super:
+        LDY jmp_idx
+        LDA jmp_super_tbl,Y
+        JMP _sja_apply
 _sja_drop:
-        LDA #$02
+        LDA #$03
         CLC
         ADC anna_y
         STA anna_y
@@ -2721,6 +3960,9 @@ _sja_notop:
         LDA anna_y
         SEC
         SBC zp_tmp0
+        BCS _sja_yclp
+        LDA #$08
+_sja_yclp:
         STA anna_y
         INC jmp_idx
         JMP _sja_nxt
@@ -2736,7 +3978,6 @@ _sja_nxt:
         LDX zp_tmp3
         DEX
         BNE _sja_t2
-        ; Check screen right/left exits mid-air too!
         LDA anna_x
         CMP #$F0
         BCC _sja_el
@@ -2751,8 +3992,56 @@ _sja_el:
 _sja_ret:
         RTS
 
+CheckJumpOverBonus:
+        ; Coleco $AB2C..$AB41: Award +100 pts when jumping cleanly over Stump/Campfire or Bouncing Balls!
+        LDA anna_y
+        CMP #$5E
+        BCS _cjb_balls          ; Must be airborne above ground hazard
+        LDA cur_f1
+        AND #$60                ; Campfire ($40) or Stump ($20)
+        BEQ _cjb_balls
+        LDA anna_x
+        SEC
+        SBC hazard_x
+        CLC
+        ADC #$06
+        CMP #$0D
+        BCS _cjb_balls
+        LDA #$05                ; Flag 5 = +100 pts for jumping over Stump/Campfire!
+        JSR AwardScenePoint
+_cjb_balls:
+        LDA anna_y
+        CMP #$60
+        BCS _cjb_rts
+        LDX #$01
+_cjb_lp:
+        LDA ball_active,X
+        BEQ _cjb_nx
+        LDA anna_y
+        CMP ball_y,X
+        BCS _cjb_nx             ; Must be ABOVE the ball!
+        LDA anna_x
+        SEC
+        SBC ball_x,X
+        CLC
+        ADC #$06
+        CMP #$0C
+        BCS _cjb_nx
+        TXA
+        PHA                     ; Save loop index X on stack (DrawString clobbers zp_tmp2!)
+        CLC
+        ADC #$06                ; Flag 6 or 7 = +100 pts for jumping over Ball 0/1!
+        JSR AwardScenePoint
+        PLA
+        TAX
+_cjb_nx:
+        DEX
+        BPL _cjb_lp
+_cjb_rts:
+        RTS
+
 CheckGroundHazards:
-        ; Puddles (`f1 & 1`): 5 puddles at $30,$50,$70,$90,$B0 width 16 (Coleco $A926..$A93B)
+        ; Puddles (f1 & 1)
         LDA cur_f1
         AND #$01
         BEQ _cgh_pond
@@ -2767,9 +4056,8 @@ _cgh_pdl:
 _cgh_pdl_nxt:
         DEX
         BPL _cgh_pdl
-        RTS                     ; Coleco $A93B: jr $A964 (puddle scenes inc. f1=$05 do not pit-check!)
+        RTS
 _cgh_pond:
-        ; Pond (`f1 & $80`): X=$36..$B7 unless on Raft!
         LDA cur_f1
         AND #$80
         BEQ _cgh_pit
@@ -2778,7 +4066,6 @@ _cgh_pond:
         SBC #$36
         CMP #$82
         BCS _cgh_pit
-        ; On Raft?
         LDA cur_f2
         AND #$20
         BEQ _cgh_splash
@@ -2796,8 +4083,8 @@ _cgh_pond:
         STA anna_state
         RTS
 _cgh_pit:
-        ; Log trench (`f1 & $10`, X=$28..$C7) or Spring pit (`f1 & 4`, X=$38..$B7)
-        ; Coleco $A940..$A962: walking on ground into slope pushes Anna back & plays sfx $0B!
+        ; Bollard zone (f1 & $10, X=$28..$C7) or Spring zone (f1 & 4, X=$38..$B7):
+        ; Coleco $A940..$A962 pushes Anna back with slip pose & plays sfx $0B!
         LDA cur_f1
         AND #$10
         BEQ _cgh_sp
@@ -2832,6 +4119,8 @@ _cgh_sp_r:
         LDA #$B8
 _cgh_slip:
         STA anna_x
+        LDA #$06                ; Show Tuck/Slip pose for 6 frames!
+        STA slip_pose_tm
         LDA #$0B
         JSR QueueSFX
 _cgh_ok:
@@ -2839,12 +4128,12 @@ _cgh_ok:
 _cgh_splash:
         LDA #$0F
         STA anna_state
-        LDA #$02                ; 2=water splash sound ($99)
+        LDA #$02                ; Water splash ($99)
         STA death_timer
         RTS
 
 CheckLandingDeathOrRaft:
-        ; When air fall hits $6C ground: check pond, puddles, trench, or spring pit!
+        ; Pond -> Water splash (death_timer=2) unless on Lilypad!
         LDA cur_f1
         AND #$80
         BEQ _cldr_pdl
@@ -2869,7 +4158,7 @@ CheckLandingDeathOrRaft:
 _cldr_w:
         LDA #$0F
         STA anna_state
-        LDA #$02
+        LDA #$02                ; Water Splash ($99)!
         STA death_timer
         RTS
 _cldr_pdl:
@@ -2885,8 +4174,9 @@ _cldr_plp:
         BCC _cldr_w
         DEX
         BPL _cldr_plp
-        JMP _cldr_ok            ; f1 & 1 (including f1=$05) lands safely on road outside puddles
+        JMP _cldr_ok
 _cldr_g:
+        ; Coleco $A7AD..$A7DF: Falling between Bollards ($10) or Springs ($04) is a HARD PAVEMENT CRASH ($96), NOT water!
         LDA cur_f1
         AND #$10
         BEQ _cldr_s
@@ -2894,7 +4184,7 @@ _cldr_g:
         SEC
         SBC #$28
         CMP #$A0
-        BCC _cldr_w
+        BCC _cldr_hard
 _cldr_s:
         LDA cur_f1
         AND #$04
@@ -2903,18 +4193,23 @@ _cldr_s:
         SEC
         SBC #$38
         CMP #$80
-        BCC _cldr_w
+        BCC _cldr_hard
 _cldr_ok:
         LDA #$00
         STA anna_state
         RTS
+_cldr_hard:
+        LDA #$0F
+        STA anna_state
+        LDA #$01                ; Hard pavement stun lying flat on back ($96)!
+        STA death_timer
+        RTS
 
 TryGrabVine:
-        ; Check Vine 1 & Vine 2 tip (skip only recently-released vine while vine_release_tm != 0!)
         LDA vine_release_tm
         BEQ _tgv_1
         LDA vine_grab_id
-        BEQ _tgv_2              ; released Vine 1 -> skip Vine 1, allow Vine 2!
+        BEQ _tgv_2
 _tgv_1:
         LDA anna_y
         SEC
@@ -2941,7 +4236,7 @@ _tgv_2:
         LDA vine_release_tm
         BEQ _tgv_2c
         LDA vine_grab_id
-        BNE _tgv_no             ; released Vine 2 -> skip Vine 2
+        BNE _tgv_no
 _tgv_2c:
         LDA anna_y
         SEC
@@ -2970,17 +4265,16 @@ _tgv_hit:
         STA vine_release_tm
         LDA #$00
         JSR AwardScenePoint
-        RTS
 _tgv_no:
         RTS
 
 CheckSpringHit:
         LDA jmp_dir
-        BEQ _csh_no             ; only on descent
+        BEQ _csh_no
         LDA anna_y
         SEC
-        SBC #$62
-        CMP #$0B
+        SBC #$60
+        CMP #$0D
         BCS _csh_no
         LDX #$03
 _csh_lp:
@@ -3003,12 +4297,22 @@ _csh_hit:
         STA anna_y
         LDA #$03
         STA anna_state
-        LDA #$01
+        ; Coleco $A856..$A86A: If Jump was pressed/held near spring (or already in state 3 + Jump),
+        ; launch $A400 Super Bounce (jmp_mode=3, 88px high!) to reach the Apple at Y=$20!
+        LDA spring_jmp_req
+        ORA jump_latched
+        BEQ _csh_norm
+        LDA #$03                ; $A400 Super Spring Bounce!
+        BNE _csh_setm
+_csh_norm:
+        LDA #$01                ; Normal 32px Spring Bounce
+_csh_setm:
         STA jmp_mode
         LDA #$00
+        STA spring_jmp_req
         STA jmp_dir
         STA jmp_idx
-        LDA #$01                ; Award 100 pts!
+        LDA #$01
         JSR AwardScenePoint
         LDA #$09
         JSR QueueSFX
@@ -3043,7 +4347,7 @@ _cll_hit:
         STA anna_y
         LDA #$06
         STA anna_state
-        LDA #$02                ; Award 50 pts!
+        LDA #$02
         JSR AwardScenePoint
         SEC
         RTS
@@ -3113,7 +4417,6 @@ _uop_lp:
         BCC _uop_stay
         DEX
         BPL _uop_lp
-        ; Walked off pier edge! Drop into Pond
         LDA #$02
         STA jmp_mode
         LDA #$01
@@ -3143,7 +4446,7 @@ CheckStageClearGate:
         JMP _csc_win
 _csc_rev:
         LDA anna_x
-        CMP #$29                ; Coleco $A984: anna_x <= $28 when reversed
+        CMP #$29
         BCS _csc_no
 _csc_win:
         LDA #$01
@@ -3152,32 +4455,31 @@ _csc_no:
         RTS
 
 CheckAnnaSATCollisions:
-        ; Check Apple ($FC, c=19)
+        ; Apple ($FC): generous 24x28 pickup box around Anna's upper & lower body!
         LDA apple_active
         BEQ _cs_bee
         LDA anna_y
         SEC
         SBC apple_y
         CLC
-        ADC #$0C
-        CMP #$18
+        ADC #$10
+        CMP #$22
         BCS _cs_bee
         LDA anna_x
         SEC
         SBC apple_x
         CLC
-        ADC #$0C
-        CMP #$18
+        ADC #$0E
+        CMP #$1C
         BCS _cs_bee
         LDA #$00
         STA apple_active
-        LDA #$04                ; 200 pts!
+        LDA #$04                ; +200 pts!
         JSR AwardScenePoint
         LDA #$0A
         JSR QueueSFX
 
 _cs_bee:
-        ; Helper box overlap vs Anna legs `(anna_x, anna_y + 12)` against enemy `(ex, ey)` (+/- 10px)
         LDA bee_active
         BEQ _cs_flame
         LDX bee_x
@@ -3192,7 +4494,6 @@ _cs_flame:
         JSR CheckHitAnna
         BCS _cs_hit
 _cs_haz:
-        ; Campfire ($40) or Stump ($20)
         LDA cur_f1
         AND #$60
         BEQ _cs_balls
@@ -3215,7 +4516,6 @@ _cs_blp:
 _cs_bn: DEX
         BPL _cs_blp
 
-        ; Check 3 Fish + 3 Burrs
         LDX #$02
 _cs_fblp:
         LDA fish_active,X
@@ -3245,12 +4545,11 @@ _cs_fnxt:
 _cs_hit:
         LDA #$0F
         STA anna_state
-        LDA #$01                ; 1 = hazard shock sound ($96)
+        LDA #$01                ; Hard stun ($96)
         STA death_timer
         RTS
 
 CheckHitAnna:
-        ; X = enemy_x, Y = enemy_y -> sets C=1 if hit Anna hitbox
         TYA
         SEC
         SBC anna_y
@@ -3274,10 +4573,9 @@ _cha_no:
         RTS
 
 ; =============================================================================
-; ENEMIES & POPUPS AI ($A152..$A529)
+; ENEMIES & POPUPS AI
 ; =============================================================================
 UpdateEnemies:
-        ; 1. 32px Lilypad ($58+$B4) oscillate raft_x $48..$98 (right half $58..$A8, Coleco $A4DF)
         LDA cur_f2
         AND #$20
         BEQ _ue_fire
@@ -3301,7 +4599,6 @@ _ue_rl: DEC raft_x
         STA raft_dir
 
 _ue_fire:
-        ; 2. Rolling Flame (`f2 & $40` / `f1 & $40`)
         LDA cur_f2
         AND #$40
         BNE _ue_f_go
@@ -3361,7 +4658,6 @@ _ue_fll:
         CMP #$08
         BCC _ue_fl_off
 _ue_fl_y:
-        ; Flame subtle bounce along ground
         INC flame_idx
         LDA flame_idx
         AND #$07
@@ -3374,7 +4670,6 @@ _ue_fl_off:
         STA flame_active
 
 _ue_bee:
-        ; 3. Dive-Bombing Bee (`f2 & $80`)
         LDA cur_f2
         AND #$80
         BNE _ue_bee_go
@@ -3429,14 +4724,20 @@ _ue_bm_l:
         CMP #$08
         BCC _ue_bm_off
 _ue_bm_y:
-        ; Stage 2: Bee dives only to $38; Stage 4+: dives to $68 (Coleco $9C0F..$9C1B)
-        LDY #$68
+        ; Exact ColecoVision $A4DB bee dive heights by stage: S2=$38, S3=$48, S4=$58, S5+=$72
         LDA p_stage_bcd
-        CMP #$02
-        BNE _ue_bm_ychk
-        LDY #$38
+        SEC
+        SBC #$02
+        BCS _ue_bm_c
+        LDA #$00
+_ue_bm_c:
+        CMP #$04
+        BCC _ue_bm_ok
+        LDA #$03
+_ue_bm_ok:
+        TAY
+        LDA bee_dive_y_tbl,Y
 _ue_bm_ychk:
-        TYA
         CMP bee_y
         BCC _ue_balls
         BEQ _ue_balls
@@ -3447,7 +4748,6 @@ _ue_bm_off:
         STA bee_active
 
 _ue_balls:
-        ; 4. Bouncing Balls (`ball_active[0..1]`): 3 distinct arcs from cur_f2 & $07
         LDX #$01
 _ue_blp:
         LDA ball_active,X
@@ -3477,8 +4777,6 @@ _ue_ba_ld:
         STA ball_y,X
         TYA
         AND #15
-        TAY
-        TYA
         BNE _ue_bh
         LDA #$08
         JSR QueueSFX
@@ -3506,7 +4804,6 @@ _ue_bnxt:
         BPL _ue_blp
 
 _ue_fish:
-        ; 5. 3 Leaping Fish (`f2 & $10`)
         LDA cur_f2
         AND #$10
         BEQ _ue_burrs
@@ -3551,7 +4848,6 @@ _ue_fsn:
         BPL _ue_fslp
 
 _ue_burrs:
-        ; 6. 3 Falling Burrs (`f2 & $08`!)
         LDA cur_f2
         AND #$08
         BEQ _ue_pops
@@ -3593,10 +4889,10 @@ _ue_pn: DEX
         RTS
 
 ; =============================================================================
-; SCORING, 1UP (20K), STAGE CLEAR, DEATH & GAME OVER
+; SCORING, 1UP (20K), STAGE CLEAR, DEATH ANIMATIONS & GAME OVER
 ; =============================================================================
 AwardScenePoint:
-        ; A = 0:50pts, 1:100pts, 2:50pts, 3:50pts, 4:200pts (checked once via pts_flags[A]!)
+        ; A = 0:Vine(50), 1:Spring(100), 2:Log(50), 3:Pier(50), 4:Apple(200), 5..7:JumpOver(100)!
         TAX
         LDA pts_flags,X
         BEQ _asp_done
@@ -3606,11 +4902,17 @@ AwardScenePoint:
         BEQ _asp_200
         CPX #$01
         BEQ _asp_100
-        ; +50 pts + popup 50 (`11`)
+        CPX #$05
+        BCS _asp_100_sfx
+        LDA #$02                ; Real ColecoVision $82 50pt bonus chime!
+        JSR QueueSFX
         LDA #$50
         LDX #$00
         LDY #11
         JMP _asp_add
+_asp_100_sfx:
+        LDA #$01
+        JSR QueueSFX
 _asp_100:
         LDA #$00
         LDX #$01
@@ -3626,7 +4928,6 @@ _asp_done:
         RTS
 
 AddScoreBCD_SpawnPop:
-        ; A = low BCD (ones/tens), X = mid BCD (hundreds/thous), Y = popup sprite (11/12/13)
         STY zp_tmp3
         SED
         CLC
@@ -3639,7 +4940,7 @@ AddScoreBCD_SpawnPop:
         ADC #$00
         STA p_score2
         CLD
-        ; 1UP Check (`p_score2 > p_1up_hi`)
+        ; 1UP Check (every 20,000 pts!)
         LDA p_1up_hi
         CMP p_score2
         BCS _asb_hi
@@ -3649,10 +4950,10 @@ AddScoreBCD_SpawnPop:
         STA p_1up_hi
         CLD
         INC p_lives
+        JSR DrawLifeFacesBothPages
         LDA #$0C
         JSR QueueSFX
 _asb_hi:
-        ; Check HI Score (`score2:score1:score0` > `hi2:hi1:hi0`)
         LDA p_score2
         CMP hi_score2
         BCC _asb_pop
@@ -3673,7 +4974,6 @@ _asb_newhi:
         LDA p_score2
         STA hi_score2
 _asb_pop:
-        ; Spawn floating popup above Anna
         LDX #$00
         LDA pop_timer
         BEQ _asb_sp
@@ -3684,19 +4984,20 @@ _asb_sp:
         LDA anna_y
         SEC
         SBC #14
+        BCS _asb_py
+        LDA #$10
+_asb_py:
         STA pop_y,X
         LDA anna_x
         STA pop_x,X
         LDA zp_tmp3
         STA pop_spr,X
-        ; Refresh HUD Score/HI on both pages!
         JMP RedrawScoreHIBothPages
 
 DoSceneTransition:
-        ; Exact Coleco Z80 $842D..$8457 scene direction & bounce rules:
         LDA p_entry_dir
         LDX scene_exit_flag
-        CPX #$02                ; 2=Right exit, 1=Left exit
+        CPX #$02
         BNE _dst_left
         LDX #$08
         STX p_spawn_x
@@ -3706,10 +5007,10 @@ _dst_left:
         LDX #$E8
         STX p_spawn_x
 _dst_step:
-        LSR A                   ; Carry=1 -> move forward, Carry=0 -> move backward
+        LSR A
         BCS _dst_fwd
         DEC p_scene_bin
-        BEQ _dst_bounce         ; 1 -> 0 bounces back to 1 & flips entry_dir
+        BEQ _dst_bounce
         LDA p_scene_bin
         CMP #$FF
         BNE _dst_done
@@ -3723,7 +5024,7 @@ _dst_bounce:
 _dst_fwd:
         INC p_scene_bin
         BNE _dst_done
-        LDA #56                 ; Coleco $8452: wrap 255 -> 56
+        LDA #56
         STA p_scene_bin
 _dst_done:
         LDA #$06
@@ -3731,30 +5032,114 @@ _dst_done:
         RTS
 
 RunDeathAnim:
-        ; Switch reserve life icons to Worried/Sad face ($F0) and show stun/splash animation!
+        JSR MB_Silence
+        ; Switch reserve life icons to Crying Tear face (#18)!
+        LDA #18
+        STA hud_face_ov
         JSR DrawLifeFacesBothPages
         LDA death_timer
         CMP #$02
-        BEQ _rda_splash
-        ; Enemy/Fire/Time stun: visibly render F12 lying flat for 36 frames (~0.6s)
-        LDA #36
+        BNE _rda_stun_go
+        JMP _rda_splash
+_rda_stun_go:
+        ; Coleco $AA10..$AA2F: Anna falls to ground ($6C) with real-time Impact Crash & Dizzy Stars SFX!
+        LDA #30
         STA demo_timer
 _rda_st_lp:
-        JSR RenderHiddenFrame
-        JSR WaitFrameDelay
-        DEC demo_timer
-        BNE _rda_st_lp
+        LDA KBD
+        CMP #$9B
+        BNE _rda_st_noesc
+        STA KBDSTRB
+        LDA #$01
+        STA quit_requested
         RTS
+_rda_st_noesc:
+        LDA anna_y
+        CMP #$6C
+        BCS _rda_on_gnd
+        CLC
+        ADC #$04
+        CMP #$6C
+        BCC _rda_sy
+        LDA #$6C
+_rda_sy:
+        STA anna_y
+_rda_on_gnd:
+        JSR RenderHiddenFrame
+        ; Impact crunch on first 6 frames, then descending Konami comic slide!
+        LDA has_mockingboard
+        BEQ _rda_st_c030
+        LDA demo_timer
+        CMP #25
+        BCC _rda_st_mb_slide
+        LDX #$07
+        LDA #$1F                ; Noise C ON, Tone A+B+C OFF
+        JSR MB_WriteReg
+        LDX #$06
+        LDA #$14                ; Crisp crunch noise period
+        JSR MB_WriteReg
+        LDX #$0A
+        LDA #$0D
+        JSR MB_WriteReg
+        JSR WaitFrameDelay
+        JMP _rda_st_nx
+_rda_st_mb_slide:
+        LDX #$07
+        LDA #$38                ; Tone C ON, Noise OFF
+        JSR MB_WriteReg
+        LDA #30
+        SEC
+        SBC demo_timer
+        ASL A
+        ASL A
+        CLC
+        ADC #70
+        JSR MB_SetSFXTone
+        JSR WaitFrameDelay
+        JMP _rda_st_nx
+_rda_st_c030:
+        LDA demo_timer
+        CMP #25
+        BCC _rda_dizzy
+        LDY #90
+        JSR PlayNoiseBurst
+        JMP _rda_st_nx
+_rda_dizzy:
+        LDA #30
+        SEC
+        SBC demo_timer
+        ASL A
+        ASL A
+        CLC
+        ADC #70
+        STA zp_tmp0
+        LDX #$03
+        JSR PlayToneStrict
+_rda_st_nx:
+        DEC demo_timer
+        BEQ _rda_st_end
+        JMP _rda_st_lp
+_rda_st_end:
+        JMP MB_Silence
+
 _rda_splash:
-        ; Pond/Trench/Springs splash: sink with arms raised over 24 frames!
+        ; Water splash: LFSR white-noise spray + rising water droplet bloops as Anna sinks!
         LDA #24
         STA demo_timer
 _rda_sp_lp:
+        LDA KBD
+        CMP #$9B
+        BNE _rda_sp_noesc
+        STA KBDSTRB
+        LDA #$01
+        STA quit_requested
+        RTS
+_rda_sp_noesc:
         LDA demo_timer
         AND #$01
         BNE _rda_sp_fl
         LDA anna_y
-        CMP #$7A
+        CMP #$7C
         BCS _rda_sp_fl
         INC anna_y
 _rda_sp_fl:
@@ -3766,41 +5151,110 @@ _rda_sp_fl:
         STA anna_dir
 _rda_sp_dr:
         JSR RenderHiddenFrame
+        LDA has_mockingboard
+        BEQ _rda_sp_c030
+        LDA demo_timer
+        CMP #14
+        BCC _rda_sp_mb_bub
+        LDX #$07
+        LDA #$1F                ; Hardware PSG white-noise spray (Noise C ON, Tones OFF)!
+        JSR MB_WriteReg
+        LDX #$06
+        LDA #36
+        SEC
+        SBC demo_timer
+        LSR A
+        JSR MB_WriteReg
+        LDX #$0A
+        LDA #$0C
+        JSR MB_WriteReg
         JSR WaitFrameDelay
+        JMP _rda_sp_nx
+_rda_sp_mb_bub:
+        LDX #$07
+        LDA #$38
+        JSR MB_WriteReg
+        LDA demo_timer
+        ASL A
+        ASL A
+        ASL A
+        CLC
+        ADC #42
+        JSR MB_SetSFXTone
+        JSR WaitFrameDelay
+        JMP _rda_sp_nx
+_rda_sp_c030:
+        LDA demo_timer
+        CMP #14
+        BCC _rda_bubbles
+        ; Crisp white-noise splash spray!
+        LDA #36
+        SEC
+        SBC demo_timer
+        ASL A
+        TAY
+        JSR PlayNoiseBurst
+        JMP _rda_sp_nx
+_rda_bubbles:
+        ; Rising water droplet bloops!
+        LDA demo_timer
+        ASL A
+        ASL A
+        ASL A
+        CLC
+        ADC #42
+        STA zp_tmp0
+        LDX #$03
+        JSR PlayToneStrict
+_rda_sp_nx:
         DEC demo_timer
-        BNE _rda_sp_lp
+        BEQ _rda_sp_end
+        JMP _rda_sp_lp
+_rda_sp_end:
+        JMP MB_Silence
+
+; Galois LFSR 1-bit white noise generator (Y = pitch roughness, ~10ms burst)
+PlayNoiseBurst:
+        STY zp_tmp0
+        LDA rng_state
+        ORA #$01
+        STA zp_tmp1
+        LDX #90
+_pnb_out:
+        ASL zp_tmp1
+        BCC _pnb_nc
+        LDA zp_tmp1
+        EOR #$1D
+        STA zp_tmp1
+        BIT SPKR
+_pnb_nc:
+        LDY zp_tmp0
+_pnb_in:
+        DEY
+        BNE _pnb_in
+        DEX
+        BNE _pnb_out
+        LDA zp_tmp1
+        STA rng_state
         RTS
 
 HandleAnnaDeath:
-        ; Blink stun sprite & play $96 (Hit) or $99 (Splash)!
-        LDA death_timer
-        CMP #$02
-        BNE _had_hit
-        LDA #<mus_99
-        STA zp_ptr3
-        LDA #>mus_99
-        STA zp_ptr3+1
-        JMP _had_play
-_had_hit:
-        LDA #<mus_96
-        STA zp_ptr3
-        LDA #>mus_96
-        STA zp_ptr3+1
-_had_play:
-        JSR PlayJingle
+        LDA inf_lives
+        BNE _had_respawn
         DEC p_lives
         BNE _had_respawn
-        ; 0 lives left -> Game Over for current player!
         JSR ShowGameOverScreen
+        LDA quit_requested
+        BNE _had_rts
         LDA two_player
         BEQ _had_over
-        ; Swap to other player if they still have lives!
         JSR SwapPlayers
         LDA p_lives
         BNE _had_next2p
 _had_over:
         LDA #$04
         STA game_mode
+_had_rts:
         RTS
 _had_respawn:
         LDA two_player
@@ -3808,14 +5262,13 @@ _had_respawn:
         JSR SwapPlayers
         LDA p_lives
         BNE _had_next2p
-        JSR SwapPlayers         ; Other player already out, keep playing!
+        JSR SwapPlayers
 _had_next2p:
-        LDA #<mus_90
+        LDA #<mus2_90
         STA zp_ptr3
-        LDA #>mus_90
+        LDA #>mus2_90
         STA zp_ptr3+1
-        JSR PlayJingle
-        RTS
+        JMP PlayJingle2V
 
 ShowGameOverScreen:
         LDA #$00
@@ -3830,7 +5283,7 @@ ShowGameOverScreen:
         LDA #>str_go1
         STA zp_ptr0+1
         LDX #9
-        LDY #16                  ; 4 + 12 = 16!
+        LDY #16
         JSR DrawString
         LDA active_p
         CLC
@@ -3845,15 +5298,18 @@ ShowGameOverScreen:
         LDX #11
         LDY #15
         JSR DrawString
-        LDA #<mus_93
+        LDA #<mus2_93
         STA zp_ptr3
-        LDA #>mus_93
+        LDA #>mus2_93
         STA zp_ptr3+1
-        JSR PlayJingle
+        JSR PlayJingle2V
         RTS
 
 RunGoalGateAnim:
-        ; Joyful celebration hops at BABYLAND PARK gate before BONUS SCORE 2000 banner!
+        ; Switch reserve life icons to Cheering face (#19) & hop joyfully at BABYLAND PARK gate!
+        LDA #19
+        STA hud_face_ov
+        JSR DrawLifeFacesBothPages
         LDA #$00
         STA apple_active
         STA bee_active
@@ -3883,7 +5339,7 @@ _rgga_lp:
         LDA joy_hop_arc,X
         EOR #$FF
         CLC
-        ADC #$6D                ; anna_y = $6C - joy_hop_arc[idx]
+        ADC #$6D
         STA anna_y
         LDA joy_hop_arc,X
         BEQ _rgga_st
@@ -3893,6 +5349,8 @@ _rgga_st:
         LDA #$00
 _rgga_s:
         STA anna_state
+        LDA #10
+        STA jmp_idx
         JSR RenderHiddenFrame
         JSR WaitFrameDelay
         INC demo_timer
@@ -3906,8 +5364,8 @@ _rgga_s:
         RTS
 
 HandleStageClear:
+        JSR MB_Silence
         JSR RunGoalGateAnim
-        ; Display "BONUS SCORE 2000" inside BABYLAND PARK gate (`row 12 col 12`) + play $9C!
         LDA #$00
         STA zp_page_off
         JSR DrawFullStaticToPage
@@ -3928,33 +5386,48 @@ HandleStageClear:
         LDY #13
         JSR AddScoreBCD_SpawnPop
 
-        LDA #<mus_9c
+        LDA #<mus2_9c
         STA zp_ptr3
-        LDA #>mus_9c
+        LDA #>mus2_9c
         STA zp_ptr3+1
-        JSR PlayJingle
+        JSR PlayJingle2V
+        LDA quit_requested
+        BNE _hsc_q_rts
 
-        ; Remaining TIME bonus countdown (+200 pts per tick!)
 _hsc_tm:
+        LDA KBD
+        CMP #$9B
+        BNE _hsc_noesc
+        STA KBDSTRB
+        LDA #$01
+        STA quit_requested
+_hsc_q_rts:
+        JMP MB_Silence
+_hsc_noesc:
         LDA p_time_val
         CMP #$03
         BCC _hsc_adv
         DEC p_time_val
         LDA #$00
-        LDX #$02
+        LDX #$02                ; +200 pts per remaining Time unit!
         LDY #13
         JSR AddScoreBCD_SpawnPop
         JSR RedrawTimeBothPages
         JSR RedrawScoreHIBothPages
-        LDA #$28
+        LDA has_mockingboard
+        BEQ _hsc_c030_tk
+        LDA #$24
+        JSR MB_SetSFXTone
+        JSR WaitFrameDelay
+        JMP _hsc_tm
+_hsc_c030_tk:
+        LDA #$24
         STA zp_tmp0
-        LDA #$01
-        JSR PlayMicroPulse
-        LDY #255
-_hsc_d: DEY
-        BNE _hsc_d
+        LDX #$02
+        JSR PlayToneStrict
         JMP _hsc_tm
 _hsc_adv:
+        JSR MB_Silence
         INC p_lives
         SED
         LDA p_stage_bcd
@@ -3969,6 +5442,8 @@ _hsc_adv:
         RTS
 
 RunAllStageClear:
+        LDA #$05
+        STA game_mode
         LDA #$00
         STA zp_page_off
         JSR ClearPageToBlack
@@ -4003,43 +5478,33 @@ RunAllStageClear:
         LDX #15
         LDY #13
         JSR DrawString
-        LDA #<mus_9c
+        LDA #<mus2_9c
         STA zp_ptr3
-        LDA #>mus_9c
+        LDA #>mus2_9c
         STA zp_ptr3+1
-        JSR PlayJingle
+        JSR PlayJingle2V
+        LDA quit_requested
+        BNE _rac_rts
 _rac_w:
         LDA KBD
+        BPL _rac_pb
+        STA KBDSTRB
+        AND #$7F
+        CMP #$1B
+        BNE _rac_rts
+        LDA #$01
+        STA quit_requested
+_rac_rts:
+        RTS
+_rac_pb:
+        BIT PB0
         BPL _rac_w
-        BIT KBDSTRB
         RTS
 
 ; =============================================================================
-; DOUBLE-BUFFERED DIRTY-RECT HGR RENDERER & HUD
+; DOUBLE-BUFFERED DIRTY-RECT HGR RENDERER
 ; =============================================================================
-DrawTileAtRC:
-        ; Draws Static tile `A` at Playfield row `X` (2..21), Playfield col `Y` (0..31 -> HGR col 4..35)
-        ; onto `zp_page_off` ($00/$20)!
-        STY zp_col
-        TYA
-        CLC
-        ADC #$04
-        STA zp_tmp1             ; HGR col = 4 + col
-        ; Even/Odd column parity selects tile_ev vs tile_od!
-        AND #$01
-        BNE _dt_od
-        TXA
-        PHA
-        LDX zp_tmp2             ; tile_id saved? Put tile_id in A first!
-        JMP _dt_go
-_dt_od:
-        ; Easier: pass tile_id in zp_tmp2, row in X, pf_col in Y!
-_dt_go:
-        RTS
-
 BlitTileID:
-        ; Fast Unrolled ~150-cycle Tile Blitter!
-        ; zp_tmp2 = tile_id (0..253), X = screen tile row (0..23), Y = playfield col (0..31)
         LDA hgr_row_lo,X
         STA zp_scr
         LDA hgr_row_hi,X
@@ -4049,8 +5514,8 @@ BlitTileID:
         TYA
         CLC
         ADC #$04
-        TAY                     ; Y = HGR col (4..35), carry stays CLEAR!
-        LDX zp_tmp2             ; X = tile_id (0..253)
+        TAY
+        LDX zp_tmp2
         AND #$01
         BNE _bt_odd
         LDA tile_ev_r0,X
@@ -4132,12 +5597,11 @@ _bt_odd:
         RTS
 
 DrawFullStaticToPage:
-        ; Draws StaticMap[20 x 32] onto playfield rows 2..21 of `zp_page_off` cleanly without artificial side bars!
         LDA #<StaticMap
         STA zp_ptr0
         LDA #>StaticMap
         STA zp_ptr0+1
-        LDX #2                  ; screen tile row 2..21
+        LDX #2
 _dfs_r:
         STX zp_row
         LDY #$00
@@ -4164,11 +5628,7 @@ _dfs_n:
         BNE _dfs_r
         RTS
 
-; =============================================================================
-; DIRTY RECT MANAGER & DYNAMIC TILE OVERLAYS
-; =============================================================================
 GetDirtyBufPtr:
-        ; Returns zp_ptr0 -> active hidden page dirty list (P1 if page_off==0, P2 if page_off==$20)
         LDA zp_page_off
         BNE _gdb_p2
         LDA #<P1DirtyRects
@@ -4186,7 +5646,6 @@ _gdb_p2:
         RTS
 
 PushDirtyRect:
-        ; Push (zp_rbox_c0, zp_rbox_r0, zp_rbox_w, zp_rbox_h) clamped cleanly inside pf (col 0..31, row 2..21)
         LDA zp_rbox_c0
         BPL _pdr_c1
         CLC
@@ -4199,7 +5658,6 @@ PushDirtyRect:
 _pdr_c1:
         CMP #32
         BCS _pdr_done
-        ; Clamp right edge (c0 + w <= 32)
         CLC
         ADC zp_rbox_w
         CMP #33
@@ -4257,9 +5715,9 @@ RestoreDirtyRects:
         BNE _rdr_has
         JMP _rdr_vines
 _rdr_has:
-        STA zp_tmp3             ; rect count
+        STA zp_tmp3
         LDA #$00
-        STA zp_cnt              ; idx * 4
+        STA zp_cnt
 _rdr_loop:
         JSR GetDirtyBufPtr
         LDY zp_cnt
@@ -4275,7 +5733,6 @@ _rdr_loop:
         LDA (zp_ptr0),Y
         STA zp_rbox_h
 
-        ; Iterate r0 .. r0+h-1, c0 .. c0+w-1
         LDX zp_rbox_r0
 _rdr_r:
         STX zp_row
@@ -4323,7 +5780,6 @@ _rdr_c2:
         LDA #$00
         STA P2DirtyCnt
 _rdr_vines:
-        ; Also restore exact per-cell Vine tiles from previous frame on this page (~18 tiles vs 154!)
         LDA zp_page_off
         BNE _rdv_p2
         LDA #<P1VineCells
@@ -4341,9 +5797,9 @@ _rdv_lp:
         LDA (zp_ptr2),Y
         CMP #$FF
         BEQ _rdv_done
-        STA zp_row              ; screen row (2..21)
+        STA zp_row
         INY
-        LDA (zp_ptr2),Y         ; pf col (0..31)
+        LDA (zp_ptr2),Y
         STA zp_tmp1
         INY
         STY zp_cnt
@@ -4366,23 +5822,18 @@ _rdv_done:
         LDA #$FF
         LDY #$00
         STA (zp_ptr2),Y
-_rdr_done:
         RTS
 
 DrawDynamicSceneTiles:
-        ; 1. Campfire flickering tiles (`f1 & $40`)
+        ; 1. Animated 2-frame Campfire (f1 & $40)
         LDA cur_f1
         AND #$40
         BEQ _ddst_vines
         LDA fire_anim
-        AND #$04
-        LSR A
-        LSR A
-        ASL A
-        ASL A
-        TAX                     ; 0 or 4
+        AND #$02
+        ASL A                   ; 0 or 4
+        TAX
         STX zp_tmp3
-        ; col = 26 if p_spawn_x == 8 else col = 4!
         LDY #26
         LDA p_spawn_x
         CMP #$08
@@ -4487,18 +5938,18 @@ _ddst_p1:
         STA zp_ptr1
         LDA pier_frame_ptrs+1,X
         STA zp_ptr1+1
-        LDX #$00                ; k = 0..17
+        LDX #$00
         LDA #10
         STA zp_row
 _ddst_pr:
-        LDY #$00                ; c = 0..2
+        LDY #$00
 _ddst_pc:
         STX zp_cnt
         STY zp_tmp1
         TXA
         TAY
         LDA (zp_ptr1),Y
-        BEQ _ddst_psk           ; keep water/sky transparent over 00!
+        BEQ _ddst_psk
         STA zp_tmp2
         LDA zp_rbox_c0
         CLC
@@ -4524,10 +5975,7 @@ _ddst_done:
         RTS
 
 DrawSingleVine:
-        ; A = phase, Y = base col (10 or 22); records ONLY drawn cells to (zp_ptr2)
         STY zp_tmp3
-        SEC
-        SBC #$00
         AND #$0F
         CMP #$09
         BCC _dsv_ok
@@ -4550,19 +5998,18 @@ _dsv_lp:
         CMP #$FF
         BEQ _dsv_done
         CLC
-        ADC #2                  ; screen row = pf_row + 2
+        ADC #2
         TAX
         INY
-        LDA (zp_ptr1),Y         ; signed col offset from base!
+        LDA (zp_ptr1),Y
         CLC
         ADC zp_tmp3
-        STA zp_tmp1             ; pf col
+        STA zp_tmp1
         INY
-        LDA (zp_ptr1),Y         ; hgr tile id
+        LDA (zp_ptr1),Y
         STA zp_tmp2
         INY
         STY zp_cnt
-        ; Record exact cell (X=screen_row, zp_tmp1=pf_col) if buffer has room (< 46)
         LDY zp_rbox_w
         CPY #46
         BCS _dsv_blit
@@ -4582,15 +6029,14 @@ _dsv_done:
         RTS
 
 ; =============================================================================
-; MASKED 7-BIT SHIFT SPRITE BLITTER (ZERO FLICKER EVEN-X LOCKED!)
+; MASKED 7-BIT SHIFT SPRITE BLITTER (EVEN-X COLOR LOCKED + 32-BIT PALETTE)
 ; =============================================================================
 StampGameSprite:
-        ; A = sprite id (0..16), zp_tmp0 = coleco X, zp_tmp1 = coleco Y
         TAX
         LDA zp_tmp0
         TAY
         LDA cx_to_sx,Y
-        AND #$FE                ; lock even HGR pixel alignment so sprite colors never invert!
+        AND #$FE
         STA zp_spr_x
         LDA zp_tmp1
         STA zp_spr_y
@@ -4606,42 +6052,92 @@ StampGameSprite:
         STA zp_palmask
         LDA game_spr_palhi,X
         STA zp_palmaskH
+        LDA #$00
+        STA zp_palhi0
+        STA zp_palhi1
         LDA game_spr_h,X
         STA zp_spr_h
         JMP BlitSprite21px
 
 StampAnna:
-        ; Selects Anna composite sprite (0..12) from anna_state, anna_dir, anna_pose!
+        ; Selects Anna composite sprite (0..17):
+        ;   0..3 = R Walk, 4 = R Leap, 5 = R Vine, 6 = R Tuck/Slip
+        ;   7..10 = L Walk, 11 = L Leap, 12 = L Vine, 13 = L Tuck/Slip
+        ;   14..15 = R Horiz Stun (twitch A/B), 16..17 = L Horiz Stun (twitch A/B)
         LDA anna_state
         CMP #$0F
-        BNE _sa_chk2
+        BNE _sa_alive
         LDA death_timer
         CMP #$02
-        BEQ _sa_jmp             ; Water/Pit sink displays arms-up Distress/Jump pose!
-        LDA #12
-        JMP _sa_draw
-_sa_chk2:
+        BEQ _sa_jmp             ; Water sink uses arms-up Jump pose!
+        ; Horizontal flat-on-back stun with leg/arm twitch!
+        LDA demo_timer
+        LSR A
+        LSR A
+        AND #$01
+        LDX anna_dir
+        BEQ _sa_str
+        CLC
+        ADC #16
+        JMP _sa_draw_st
+_sa_str:
+        CLC
+        ADC #14
+_sa_draw_st:
+        TAX
+        LDY anna_x
+        LDA cx_to_sx,Y
+        SEC
+        SBC #$02
+        BCS _sa_stx
+        LDA #$00
+_sa_stx:
+        AND #$FE
+        STA zp_spr_x
+        LDA anna_y
+        STA zp_spr_y
+        LDA #$00
+        STA zp_palmask
+        STA zp_palmaskH
+        LDA #$FF                ; Rows 16..24 Pal 1 ($01FF), rows 25..31 Pal 0!
+        STA zp_palhi0
+        LDA #$01
+        STA zp_palhi1
+        JMP _sa_load_ptrs
+
+_sa_alive:
         CMP #$02
         BNE _sa_chkj
         LDA #5                  ; Vine pose
         JMP _sa_dir
 _sa_chkj:
         CMP #$01
-        BEQ _sa_jmp
+        BEQ _sa_air
         CMP #$03
-        BEQ _sa_jmp
-        LDA anna_pose           ; 0..3 Walk poses
+        BEQ _sa_air
+        LDA slip_pose_tm
+        BEQ _sa_walk
+        LDA #6                  ; Pit-edge slip / teeter pose!
+        JMP _sa_dir
+_sa_walk:
+        LDA anna_pose           ; 0..3 4-step Walk cycle!
+        JMP _sa_dir
+_sa_air:
+        ; Coleco $AD0C: first 5 steps of jump use Tuck pose (6), higher apex uses Leap pose (4)!
+        LDA jmp_idx
+        CMP #$05
+        BCS _sa_jmp
+        LDA #6
         JMP _sa_dir
 _sa_jmp:
-        LDA #4                  ; Jump pose
+        LDA #4
 _sa_dir:
         LDX anna_dir
         BEQ _sa_draw
         CLC
-        ADC #6
+        ADC #7                  ; Left poses are +7 (7..13)!
 _sa_draw:
         TAX
-        ; Horizontal visual offset -2 px so 21px frame centers cleanly on 16px hitbox!
         LDY anna_x
         LDA cx_to_sx,Y
         SEC
@@ -4651,8 +6147,27 @@ _sa_draw:
 _sa_sx:
         AND #$FE
         STA zp_spr_x
+        ; Authentic Coleco $AB5D 1px vertical stride bob on odd walk poses!
         LDA anna_y
+        LDY anna_state
+        BNE _sa_sy
+        pha
+        LDA anna_pose
+        AND #$01
+        STA zp_tmp0
+        PLA
+        CLC
+        ADC zp_tmp0
+_sa_sy:
         STA zp_spr_y
+        LDA #$FF                ; Rows 0..12 Pal 1 ($1FFF), rows 13..31 Pal 0!
+        STA zp_palmask
+        LDA #$1F
+        STA zp_palmaskH
+        LDA #$00
+        STA zp_palhi0
+        STA zp_palhi1
+_sa_load_ptrs:
         LDA anna_data_lo,X
         STA zp_src
         LDA anna_data_hi,X
@@ -4661,21 +6176,14 @@ _sa_sx:
         STA zp_msk
         LDA anna_msk_hi,X
         STA zp_msk+1
-        ; Rows 0..12 pal=$80 ($1FFF -> lo=$FF, hi=$1F); collar rows 13..14 + body use pal=$00!
-        LDA #$FF
-        STA zp_palmask
-        LDA #$1F
-        STA zp_palmaskH
         LDA #32
         STA zp_spr_h
-        ; Fall right through to BlitSprite21px!
 
 BlitSprite21px:
-        ; Push Dirty Bounding Box first cleanly (playfield col (zp_spr_x//7) .. +3, row (y//8)..+h/8+1)
         LDY zp_spr_x
         LDA div7_tbl,Y
         SEC
-        SBC #$04                ; playfield col
+        SBC #$04
         STA zp_rbox_c0
         LDA #$04
         STA zp_rbox_w
@@ -4695,7 +6203,6 @@ BlitSprite21px:
         STA zp_rbox_h
         JSR PushDirtyRect
 
-        ; Setup Shift7 pointer pair for shift s = mod7[zp_spr_x]!
         LDY zp_spr_x
         LDA mod7_tbl,Y
         TAX
@@ -4708,13 +6215,12 @@ BlitSprite21px:
         LDA shr_hi_ptr_hi,X
         STA zp_shhi+1
         LDA div7_tbl,Y
-        STA zp_col              ; HGR start col (4..35+)
+        STA zp_col
 
-        LDX #$00                ; source row 0 .. zp_spr_h-1
+        LDX #$00
         LDA #$00
-        STA zp_cnt              ; source byte offset (0, 3, 6, ...)
+        STA zp_cnt
 _bs_row:
-        ; Extract Palette bit ($80 or $00) even if top-clipped so remaining rows keep exact pal!
         CPX #16
         BCS _bs_p_hi
         LSR zp_palmaskH
@@ -4723,8 +6229,10 @@ _bs_row:
         ROR A
         JMP _bs_pal_ok
 _bs_p_hi:
-        ; Note: only Anna uses 32 rows (0..12 pal=$80, 13..31 pal=$00 -> row>=16 ALWAYS $00!)
+        LSR zp_palhi1
+        ROR zp_palhi0
         LDA #$00
+        ROR A
 _bs_pal_ok:
         STA zp_pal
 
@@ -4736,7 +6244,6 @@ _bs_pal_ok:
 _bs_jmp_skip:
         JMP _bs_skip_r
 _bs_y_ok:
-        ; Fast skip if all 3 unshifted source mask bytes are 0
         LDY zp_cnt
         LDA (zp_msk),Y
         BNE _bs_m_shift
@@ -4750,7 +6257,6 @@ _bs_y_ok:
         STA zp_m1
         BEQ _bs_m1_go
 _bs_m_shift:
-        ; Shift 3 solid-mask bytes -> zp_m0..zp_m3 FIRST (skip HGR addr math on empty rows!)
         TAY
         LDA (zp_shlo),Y
         STA zp_m0
@@ -4779,7 +6285,6 @@ _bs_m1_go:
 _bs_m2_zero:
         STA zp_m3
 
-        ; Fast check: if all 4 masks empty, skip row cleanly BEFORE HGR lookup!
         LDA zp_m0
         ORA zp_m1
         ORA zp_m2
@@ -4795,7 +6300,6 @@ _bs_has_px:
         ADC zp_page_off
         STA zp_scr+1
 
-        ; Now shift 3 data bytes -> zp_d0..zp_d3
         LDY zp_cnt
         LDA (zp_src),Y
         BNE _bs_d0_nz
@@ -4831,7 +6335,6 @@ _bs_d1_go:
 _bs_d2_zero:
         STA zp_d3
 
-        ; Fast Unrolled Interior Path when 4 <= zp_col <= 32 (no clip/stack overhead!)
         LDA zp_col
         CMP #4
         BCC _bs_j_slow
@@ -4845,7 +6348,6 @@ _bs_fast_go:
         BNE _bs_f_p1
         JMP _bs_f_p0
 _bs_f_p1:
-        ; Interior Palette=$80: blend edge overlaps & d==0 cleanly without black blocks on Green hills
         LDA zp_m0
         BEQ _bf1_1
         LDA (zp_scr),Y
@@ -4956,8 +6458,6 @@ _bf1_done:
         JMP _bs_skip_r
 
 _bs_f_p0:
-        ; Interior Palette=$00: preserve pal-1 bg (Orange trees/bricks/Blue ponds) for black/white
-        ; or narrow (<=2 px) mask edges; force pal=0 for wide Green bytes so Lilypad/dress stay Green.
         STX zp_shift
         LDA zp_m0
         BEQ _bf0_1
@@ -5071,7 +6571,6 @@ _bf0_done:
         JMP _bs_skip_r
 
 _bs_slow:
-        ; Clipped Border Path (cols <4 or >=33)
         STX zp_shift
         LDX #$00
 _bs_col_lp:
@@ -5151,12 +6650,9 @@ _bs_rts:
         RTS
 
 RenderHiddenFrame:
-        ; 1. Restore Dirty Rects from hidden page's previous frame!
         JSR RestoreDirtyRects
-        ; 2. Draw Vines, Stepping Piers, Animated Campfire onto hidden page
         JSR DrawDynamicSceneTiles
-        ; 3. Draw Collectibles & Enemies + Anna + Score Popups
-        ; Whole 32x7 Green Lilypad: Left half #0 ($58) at raft_x + Right half #17 ($B4) at raft_x+16!
+        ; 32x7 Green Lilypad
         LDA cur_f2
         AND #$20
         BEQ _rhf_app
@@ -5178,7 +6674,6 @@ RenderHiddenFrame:
         LDA #17
         JSR StampGameSprite
 _rhf_app:
-        ; Apple ($6)
         LDA apple_active
         BEQ _rhf_sh
         LDA apple_x
@@ -5188,7 +6683,6 @@ _rhf_app:
         LDA #$06
         JSR StampGameSprite
 _rhf_sh:
-        ; Ground Shadow ($14) when Anna isn't dead
         LDA anna_state
         CMP #$0F
         BEQ _rhf_anna
@@ -5213,7 +6707,6 @@ _rhf_s_ok:
         JSR StampGameSprite
 _rhf_anna:
         JSR StampAnna
-        ; Fish 0..2 ($1..$3)
         LDX #$02
 _rhf_flp:
         LDA fish_active,X
@@ -5238,7 +6731,6 @@ _rhf_fn:
         DEX
         BPL _rhf_flp
 
-        ; Burrs 0..2 ($5)
         LDX #$02
 _rhf_brlp:
         LDA burr_active,X
@@ -5255,7 +6747,6 @@ _rhf_brn:
         DEX
         BPL _rhf_brlp
 
-        ; Balls 0..1 ($4)
         LDX #$01
 _rhf_blp:
         LDA ball_active,X
@@ -5272,22 +6763,21 @@ _rhf_bn:
         DEX
         BPL _rhf_blp
 
-        ; Flame ($9 R / $10 L)
         LDA flame_active
         BEQ _rhf_bee
         LDA flame_x
         STA zp_tmp0
         LDA flame_y
         STA zp_tmp1
-        LDA #$09
-        LDX flame_dir
-        BEQ _rhf_fdr
-        LDA #10
-_rhf_fdr:
+        ; Alternate sprites 9/10 rapidly for flickering rolling fireball!
+        LDA frame_cnt
+        LSR A
+        AND #$01
+        CLC
+        ADC #$09
         JSR StampGameSprite
 
 _rhf_bee:
-        ; Bee ($7 R / $8 L)
         LDA bee_active
         BEQ _rhf_pop
         LDA bee_x
@@ -5318,26 +6808,24 @@ _rhf_pn:
         DEX
         BPL _rhf_plp
 
-        ; 4. Hardware Page Flip!
         LDA zp_vis_page
         EOR #$01
         STA zp_vis_page
         BEQ _rhf_show1
         BIT PAGE2
         LDA #$00
-        STA zp_page_off         ; Next draw goes to hidden P1
+        STA zp_page_off
         RTS
 _rhf_show1:
         BIT PAGE1
         LDA #$20
-        STA zp_page_off         ; Next draw goes to hidden P2
+        STA zp_page_off
         RTS
 
 ; =============================================================================
-; HUD RENDERER (ROWS 0..1 & ROWS 22..23 ON ACTIVE & BOTH PAGES)
+; COLECOVISION AUTHENTIC 1P / HI / 2P HUD & 4-EXPRESSION LIFE FACES
 ; =============================================================================
 FormatBCD6:
-        ; Format 3-byte BCD (`A=lo, X=mid, Y=hi`) -> score_work[0..5] + null
         PHA
         TYA
         LSR A
@@ -5380,10 +6868,8 @@ FormatBCD6:
 DrawFullHUDToPage:
         LDA #$80
         STA zp_pal
-        ; Row 0: "1P-000000  HI-010000  STAGE 01"
-        LDA active_p
-        CLC
-        ADC #'1'
+        ; Row 0: "1P-000000  HI-010000  STAGE-01"
+        LDA #'1'
         LDX #0
         LDY #4
         JSR DrawCharTile
@@ -5395,6 +6881,22 @@ DrawFullHUDToPage:
         LDX #0
         LDY #6
         JSR DrawCharTile
+        ; Row 1 (if 2P mode): "2P-000000" on cols 4..12!
+        LDA two_player
+        BEQ _dfh_scores
+        LDA #'2'
+        LDX #1
+        LDY #4
+        JSR DrawCharTile
+        LDA #'P'
+        LDX #1
+        LDY #5
+        JSR DrawCharTile
+        LDA #'-'
+        LDX #1
+        LDY #6
+        JSR DrawCharTile
+_dfh_scores:
         JSR DrawScoreTextOnPage
         LDA #'H'
         LDX #0
@@ -5433,7 +6935,7 @@ DrawFullHUDToPage:
         LDY #35
         JSR DrawCharTile
 
-        ; Row 1: "TIME" + Time Gauge
+        ; Row 1 right: "TIME" + Time Gauge
         LDA #<str_time
         STA zp_ptr0
         LDA #>str_time
@@ -5443,7 +6945,7 @@ DrawFullHUDToPage:
         JSR DrawString
         JSR DrawTimeBarOnPage
 
-        ; Row 23: Lives Faces (y=168..183 above right HUD) + "SCENE-XX" at row 23
+        ; Bottom HUD: 4-Expression Life Faces + "SCENE-XX" or "SCENE-1XX"/"SCENE-2XX" (cols 26..34)
         JSR DrawLifeFacesOnPage
         LDA #<str_scene
         STA zp_ptr0
@@ -5452,6 +6954,15 @@ DrawFullHUDToPage:
         LDX #23
         LDY #26
         JSR DrawString
+        LDY #32
+        LDA p_scene_h
+        BEQ _dfh_sc_tens
+        ORA #$30
+        LDX #23
+        JSR DrawCharTile        ; Hundreds digit ('1' or '2') at col 32!
+        LDY #33
+_dfh_sc_tens:
+        STY zp_tmp1
         LDA p_scene_bcd
         LSR A
         LSR A
@@ -5459,17 +6970,68 @@ DrawFullHUDToPage:
         LSR A
         ORA #$30
         LDX #23
-        LDY #32
         JSR DrawCharTile
+        LDY zp_tmp1
+        INY
         LDA p_scene_bcd
         AND #$0F
         ORA #$30
         LDX #23
-        LDY #33
         JSR DrawCharTile
+        LDA p_scene_h
+        BNE _dfh_sc_done
+        LDA #' '                ; Clear trailing col 34 when < 100
+        LDX #23
+        LDY #34
+        JSR DrawCharTile
+_dfh_sc_done:
         RTS
 
+BlinkActivePlayerBothPages:
+        LDA zp_page_off
+        PHA
+        LDA #$00
+        STA zp_page_off
+        JSR BlinkActivePlayerOnPage
+        LDA #$20
+        STA zp_page_off
+        JSR BlinkActivePlayerOnPage
+        PLA
+        STA zp_page_off
+        RTS
+
+BlinkActivePlayerOnPage:
+        LDA #$80
+        STA zp_pal
+        LDX active_p            ; row 0 for 1P, row 1 for 2P!
+        LDA frame_cnt
+        AND #$10
+        BEQ _bap_on
+        LDA #' '
+        LDY #4
+        JSR DrawCharTile
+        LDA #' '
+        LDX active_p
+        LDY #5
+        JMP DrawCharTile
+_bap_on:
+        LDA active_p
+        CLC
+        ADC #'1'
+        LDY #4
+        JSR DrawCharTile
+        LDA #'P'
+        LDX active_p
+        LDY #5
+        JMP DrawCharTile
+
 DrawScoreTextOnPage:
+        ; Draw 1P score on Row 0, and if two_player==1 also draw 2P score on Row 1!
+        LDA #$80
+        STA zp_pal
+        LDA active_p
+        BNE _dst_p2_act
+        ; Active is 1P -> p_score is 1P (row 0), p2_score is 2P (row 1)
         LDA p_score0
         LDX p_score1
         LDY p_score2
@@ -5480,7 +7042,46 @@ DrawScoreTextOnPage:
         STA zp_ptr0+1
         LDX #0
         LDY #7
+        JSR DrawString
+        LDA two_player
+        BEQ _dst_sc_rts
+        LDA p2_score0
+        LDX p2_score1
+        LDY p2_score2
+        JSR FormatBCD6
+        LDA #<score_work
+        STA zp_ptr0
+        LDA #>score_work
+        STA zp_ptr0+1
+        LDX #1
+        LDY #7
         JMP DrawString
+_dst_p2_act:
+        ; Active is 2P -> p2_score is 1P (row 0), p_score is 2P (row 1)
+        LDA p2_score0
+        LDX p2_score1
+        LDY p2_score2
+        JSR FormatBCD6
+        LDA #<score_work
+        STA zp_ptr0
+        LDA #>score_work
+        STA zp_ptr0+1
+        LDX #0
+        LDY #7
+        JSR DrawString
+        LDA p_score0
+        LDX p_score1
+        LDY p_score2
+        JSR FormatBCD6
+        LDA #<score_work
+        STA zp_ptr0
+        LDA #>score_work
+        STA zp_ptr0+1
+        LDX #1
+        LDY #7
+        JMP DrawString
+_dst_sc_rts:
+        RTS
 
 DrawHITextOnPage:
         LDA hi_score0
@@ -5499,14 +7100,13 @@ time_ev_tbl: .byte $80, $81, $85, $95, $D5
 time_od_tbl: .byte $80, $82, $8A, $AA, $AA
 
 DrawTimeBarOnPage:
-        ; 14 cols at Row 1 (HGR cols 21..34, y=10..13) in Cyan-Blue + small Orange end marker at col 35!
         LDA p_time_val
         SEC
         SBC #$02
         BCS _dtb_p
         LDA #$00
 _dtb_p:
-        STA zp_tmp3             ; remaining quarter units 0..56
+        STA zp_tmp3
         LDX #$00
 _dtb_lp:
         STX zp_cnt
@@ -5527,7 +7127,7 @@ _dtb_part:
 _dtb_emp:
         LDA #$00
 _dtb_st:
-        TAY                     ; quarter units 0..4 in Y
+        TAY
         TXA
         CLC
         ADC #21
@@ -5558,7 +7158,6 @@ _dtb_y:
         INX
         CPX #14
         BNE _dtb_lp
-        ; Draw crisp red/orange right-end cap at col 35 (ODD -> $85 bits 0,2)
         LDX #10
 _dtb_cap:
         LDA hgr_y_lo,X
@@ -5589,7 +7188,6 @@ DrawLifeFacesBothPages:
         RTS
 
 DrawLifeFacesOnPage:
-        ; Blit reserve life faces directly above SCENE-00 on right HUD (cols 32, 28, 24; y=168..183)!
         LDX #168
 _dlf_clr:
         LDA hgr_y_lo,X
@@ -5626,7 +7224,6 @@ _dlf_cnt:
         LDX #$00
 _dlf_lp:
         STX zp_cnt
-        ; i=0 -> col 32, i=1 -> col 28, i=2 -> col 24 (EVEN HGR cols cleanly above SCENE-00!)
         TXA
         ASL A
         ASL A
@@ -5635,24 +7232,28 @@ _dlf_lp:
         SEC
         SBC zp_tmp0
         STA zp_col
-        LDX #16                 ; Worried / Sad face
-        LDA anna_state
-        CMP #$0F
-        BEQ _dlf_ok
+        ; Choose 1 of 4 Cabbage Patch Kid expressions:
+        ;   hud_face_ov (18=Crying on Death, 19=Cheering on Clear), else 16=Worried (<$10 Time), else 15=Happy!
+        LDA hud_face_ov
+        BEQ _dlf_auto
+        TAX
+        JMP _dlf_ok
+_dlf_auto:
+        LDX #16
         LDA p_time_val
         CMP #$10
         BCC _dlf_ok
-        LDX #15                 ; Happy face!
+        LDX #15
 _dlf_ok:
         LDA game_spr_data_lo,X
         STA zp_src
         LDA game_spr_data_hi,X
         STA zp_src+1
-        LDX #$00                ; row 0..15
+        LDX #$00
         LDA #168
         STA zp_tmp0
         LDA #$00
-        STA zp_tmp1             ; byte idx
+        STA zp_tmp1
 _dlf_r:
         LDY zp_tmp0
         LDA hgr_y_lo,Y
@@ -5694,7 +7295,6 @@ _dlf_r:
         INX
         DEC zp_tmp3
         BNE _dlf_lp
-_dlf_done:
         RTS
 
 RedrawScoreHIBothPages:
@@ -5727,40 +7327,61 @@ RedrawTimeBothPages:
         STA zp_page_off
         RTS
 
-; Scene-equalized ~30 FPS steady frame pacing (~32-35k cycles across plain & heavy scenes!)
 WaitFrameDelay:
+        TXA
+        PHA
+        LDX #10
         LDA cur_f1
-        AND #$0A                ; Vines ($02) or Piers ($08) already use full frame budget
-        BNE _wfd_done
-        LDX #8
+        AND #$0A
+        BEQ _wfd1
+        LDX #5
 _wfd1:  LDY #240
 _wfd2:  DEY
         BNE _wfd2
         DEX
         BNE _wfd1
-_wfd_done:
+        PLA
+        TAX
         RTS
+
+; Exact ColecoVision $8E (melody) + $8F (walking bass), 640 ticks = 10.67s
+; 69 merged events x 3 + 1 = 208 bytes (dur unit = 5 ticks @ 60Hz)
+bgm_park_2v:
+        .byte $02,$00,$58,$02,$23,$3A,$02,$00,$5D,$02,$1D,$3A,$02,$16,$68
+        .byte $01,$16,$3A,$01,$13,$3A,$02,$16,$5D,$02,$1D,$3A,$02,$00,$58
+        .byte $02,$23,$3A,$02,$00,$5D,$02,$1D,$3A,$02,$16,$68,$02,$16,$3A
+        .byte $02,$16,$75,$02,$16,$3A,$02,$00,$4E,$02,$21,$34,$02,$00,$52
+        .byte $02,$1A,$34,$02,$13,$58,$01,$13,$34,$01,$11,$34,$02,$13,$52
+        .byte $02,$1A,$34,$02,$00,$4E,$02,$21,$34,$02,$00,$52,$02,$1A,$34
+        .byte $02,$13,$58,$02,$13,$34,$02,$13,$5D,$02,$13,$3A,$02,$00,$58
+        .byte $02,$23,$3A,$02,$00,$5D,$02,$1D,$3A,$02,$16,$68,$01,$16,$3A
+        .byte $01,$13,$3A,$02,$16,$5D,$02,$1D,$3A,$02,$00,$58,$02,$23,$3A
+        .byte $02,$00,$5D,$02,$1D,$3A,$02,$16,$68,$02,$16,$3A,$02,$16,$75
+        .byte $02,$16,$3A,$02,$00,$4E,$02,$21,$34,$02,$00,$52,$02,$1A,$34
+        .byte $02,$13,$58,$01,$13,$34,$01,$11,$34,$02,$13,$52,$02,$1A,$34
+        .byte $02,$00,$4E,$02,$21,$34,$02,$00,$52,$02,$1A,$34,$02,$11,$58
+        .byte $01,$11,$34,$01,$13,$34,$02,$1A,$5D,$02,$21,$3A,$00
 
         .here
 LoadMainEnd:
 
 ; =============================================================================
-; LANGUAGE CARD RAM DATA SEGMENT ($D000..$FA00) - 16KB LC Bank 2 R/W
+; LANGUAGE CARD RAM DATA SEGMENT ($D000..$FBFF) - 16KB LC Bank 2 R/W
 ; =============================================================================
 LoadLCSrc:
         .logical $D000
 
-; =============================================================================
-; COLECOVISION & GAME TABLES
-; =============================================================================
 str_title1:     .text "CABBAGE PATCH KIDS", 0
 str_title2:     .text "ADVENTURES IN THE PARK", 0
 str_title3:     .text "@ 1983 OAA, INC.", 0
 str_title4:     .text "@ 1984 KONAMI", 0
-str_sel1:       .text "TO SELECT NUMBER OF PLAYERS", 0
-str_sel2:       .text "PRESS KEYPAD OR KEY:", 0
-str_sel3:       .text "1 = ONE PLAYER", 0
-str_sel4:       .text "2 = TWO PLAYERS", 0
+str_title5:     .text "PRESS KEY OR BUTTON", 0
+str_sel0:       .text "ADVENTURES IN THE PARK", 0
+str_sel1:       .text "SELECT GAME OPTION", 0
+str_sel3:       .text "1 = 1 PLAYER", 0
+str_sel4:       .text "2 = 2 PLAYERS", 0
+str_sel5:       .text "ARROWS/JOY:MOVE SPACE:JUMP", 0
+str_sel6:       .text "P:PAUSE M:MUSIC ESC:QUIT", 0
 str_stage:      .text "STAGE-", 0
 str_time:       .text "TIME", 0
 str_scene:      .text "SCENE-", 0
@@ -5772,9 +7393,11 @@ str_all2:       .text "PROGRAM  A.H  Y.I", 0
 str_all3:       .text "SOUND    Y.O", 0
 str_all4:       .text "CG     R.S  C.K", 0
 
-; Physics & Collision LUTs verbatim from cabbage.col ($9C69..$AD91)
+; Exact ColecoVision Physics & Jump Tables ($A3DC..$AD91, including $A400 Super Spring Bounce!)
 jmp_low_tbl:    .byte $02,$01,$02,$01,$02,$01,$01,$01,$01,$01,$01,$01,$00,$01,$00,$00,$FF
 jmp_hi_tbl:     .byte $04,$04,$03,$03,$03,$03,$02,$02,$02,$02,$01,$01,$01,$01,$00,$00,$FF
+jmp_super_tbl:  .byte $08,$08,$08,$08,$08,$08,$07,$07,$05,$05,$04,$04,$03,$03,$02,$01,$01,$01,$01,$01,$01,$01,$01,$00,$00,$FF
+bee_dive_y_tbl: .byte $38,$48,$58,$72
 
 puddle_x_tbl:   .byte $30,$50,$70,$90,$B0
 spring_x_tbl:   .byte $40,$60,$80,$A0
@@ -5785,9 +7408,10 @@ pier_col_tbl:   .byte 8,12,17,21
 fish_init_tm:   .byte 8,16,24
 fish_x_tbl:     .byte $38,$58,$58,$78,$78,$98,$98,$B8
 burr_x_tbl:     .byte $58,$78,$98
-ball_arc_y:     .byte $7A,$70,$66,$5D,$55,$4F,$4B,$49,$49,$4B,$4F,$55,$5D,$66,$70,$7A ; f2&$01 High ($A3DC)
-                .byte $7A,$75,$71,$6D,$6A,$68,$67,$66,$66,$67,$68,$6A,$6D,$71,$75,$7A ; f2&$02 Low  ($AD6F)
-                .byte $7A,$7A,$79,$79,$78,$78,$77,$77,$77,$77,$78,$78,$79,$79,$7A,$7A ; f2&$04 Roll ($A3EE)
+; Exact symmetric ColecoVision ball arcs: BALL1=48px ($A3DC), BALL2=16px ($AD6F), BALL4=3px ($A3EE)
+ball_arc_y:     .byte $7A,$6F,$64,$5A,$52,$4D,$4A,$4A,$4A,$4A,$4D,$52,$5A,$64,$6F,$7A
+                .byte $7A,$76,$72,$6F,$6D,$6B,$6A,$6A,$6A,$6A,$6B,$6D,$6F,$72,$76,$7A
+                .byte $7A,$7A,$79,$79,$78,$78,$77,$77,$77,$77,$78,$78,$79,$79,$7A,$7A
 fish_arc_y:     .byte $88,$7E,$74,$6B,$63,$5C,$56,$51,$4D,$4B,$4A,$4A,$4B,$4D,$51,$56,$5C,$63,$6B,$74,$7E,$84,$88,$8C
 flame_arc_y:    .byte $78,$77,$76,$76,$77,$78,$7A,$7A
 
@@ -5795,23 +7419,26 @@ scene_f1_raw:   .byte $03,$82,$20,$04,$88,$00,$01,$20,$41,$10,$C0,$00,$88,$40,$8
                 .byte $01,$04,$50,$80,$50,$40,$10,$20,$10,$82,$00,$05,$41,$88,$01,$50
 scene_f2_raw:   .byte $80,$A0,$08,$08,$08,$0C,$80,$0C,$10,$08,$60,$08,$00,$80,$18,$02
                 .byte $10,$08,$48,$A0,$40,$C0,$08,$09,$08,$00,$01,$10,$58,$10,$18,$40
-logo_band_y0:   .byte 26,31,36,41,46,0
-logo_band_h:    .byte 4,4,4,4,4
+
+logo_band_y0:
+        .byte $1A,$1F,$24,$29,$2E,$00
+logo_band_h:
+        .byte $04,$04,$04,$04,$04
 logo_band_0:
-        .byte $00,$2A,$05,$28,$15,$08,$00,$20,$55,$0A,$54,$0A,$50,$2A
-        .byte $10,$00,$44,$2A,$15,$28,$55,$28,$55,$02,$55,$02,$01,$20
+        .byte $00,$2A,$05,$28,$15,$08,$00,$20,$55,$0A,$54,$0A,$50,$2A,$10,$00
+        .byte $44,$2A,$15,$28,$55,$28,$55,$02,$55,$02,$01,$20
 logo_band_1:
-        .byte $C0,$80,$00,$82,$C0,$88,$00,$A0,$00,$80,$81,$00,$84,$80
-        .byte $91,$00,$84,$A0,$00,$82,$00,$00,$84,$A0,$00,$88,$95,$A0
+        .byte $C0,$80,$00,$82,$C0,$88,$00,$A0,$00,$80,$81,$00,$84,$80,$91,$00
+        .byte $84,$A0,$00,$82,$00,$00,$84,$A0,$00,$88,$95,$A0
 logo_band_2:
-        .byte $A0,$81,$00,$85,$A0,$95,$00,$D0,$AA,$C1,$82,$00,$8A,$C0
-        .byte $AA,$00,$8A,$D0,$00,$D0,$8A,$00,$8A,$D0,$00,$D4,$A2,$D1
+        .byte $A0,$81,$00,$85,$A0,$95,$00,$D0,$AA,$C1,$82,$00,$8A,$C0,$AA,$00
+        .byte $8A,$D0,$00,$D0,$8A,$00,$8A,$D0,$00,$D4,$A2,$D1
 logo_band_3:
-        .byte $20,$01,$00,$05,$20,$15,$00,$50,$00,$40,$02,$00,$0A,$40
-        .byte $02,$41,$00,$50,$00,$00,$20,$01,$0A,$50,$00,$54,$02,$54
+        .byte $20,$01,$00,$05,$20,$15,$00,$50,$00,$40,$02,$00,$0A,$40,$02,$41
+        .byte $00,$50,$00,$00,$20,$01,$0A,$50,$00,$54,$02,$54
 logo_band_4:
-        .byte $00,$FE,$87,$F8,$9F,$FC,$FF,$F7,$FF,$9F,$FC,$8F,$F0,$BF
-        .byte $00,$9C,$E0,$FF,$BF,$FF,$9F,$FC,$FF,$87,$FF,$C3,$83,$F0
+        .byte $00,$FE,$87,$F8,$9F,$FC,$FF,$F7,$FF,$9F,$FC,$8F,$F0,$BF,$00,$9C
+        .byte $E0,$FF,$BF,$FF,$9F,$FC,$FF,$87,$FF,$C3,$83,$F0
 logo_row_lo:    .byte <logo_band_0,<logo_band_1,<logo_band_2,<logo_band_3,<logo_band_4
 logo_row_hi:    .byte >logo_band_0,>logo_band_1,>logo_band_2,>logo_band_3,>logo_band_4
 static_row_lo:
@@ -5822,408 +7449,296 @@ gate_row_lo:
         .byte <(StaticMap+197),<(StaticMap+229),<(StaticMap+261),<(StaticMap+293),<(StaticMap+325),<(StaticMap+357),<(StaticMap+389),<(StaticMap+421),<(StaticMap+453),<(StaticMap+485)
 gate_row_hi:
         .byte >(StaticMap+197),>(StaticMap+229),>(StaticMap+261),>(StaticMap+293),>(StaticMap+325),>(StaticMap+357),>(StaticMap+389),>(StaticMap+421),>(StaticMap+453),>(StaticMap+485)
-road_tile_const: .byte $D9
-sky_black_const: .byte $00
 puddle_cols_tbl: .byte 7,11,15,19,23
 spring_cols_tbl: .byte 9,13,17,21
 joy_hop_arc:     .byte 0,3,6,8,8,6,3,0
+
 puddle_tiles:
-        .byte $EA,$EB
+        .byte $86,$87
 spring_tiles:
-        .byte $EC,$ED,$EE,$EF
+        .byte $96,$97,$98,$99
 stump_3_tiles:
-        .byte $DA,$DB,$DC
+        .byte $E8,$E9,$EA
 campfire_tiles:
-        .byte $F2,$F3,$F4,$F5,$F6,$F7,$F4,$F5
+        .byte $EB,$EC,$ED,$EE,$EF,$F0,$ED,$EE
 gate_patch:
         .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF
-        .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$53,$53,$FF,$53,$53,$FF,$53,$53,$FF
-        .byte $53,$53,$FF,$53,$53,$FF,$53,$53,$FF,$53,$53,$FF,$FF,$54,$54,$53
-        .byte $54,$54,$53,$54,$54,$53,$54,$54,$53,$54,$54,$53,$54,$54,$53,$54
-        .byte $54,$FF,$FF,$54,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55,$55
-        .byte $55,$55,$55,$55,$55,$55,$54,$FF,$FF,$54,$03,$03,$67,$66,$67,$6E
-        .byte $6A,$66,$6B,$68,$03,$6C,$66,$6D,$69,$03,$03,$03,$54,$FF,$FF,$54
-        .byte $56,$56,$56,$56,$56,$56,$56,$56,$56,$56,$56,$56,$56,$56,$56,$56
-        .byte $56,$56,$54,$FF,$FF,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54
-        .byte $54,$54,$54,$54,$54,$54,$54,$54,$54,$FF,$FF,$54,$54,$54,$54,$54
-        .byte $54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$FF
-        .byte $FF,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54,$54
-        .byte $54,$54,$54,$54,$54,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF
+        .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$78,$78,$FF,$78,$78,$FF,$78,$78,$FF
+        .byte $78,$78,$FF,$78,$78,$FF,$78,$78,$FF,$78,$78,$FF,$FF,$79,$79,$78
+        .byte $79,$79,$78,$79,$79,$78,$79,$79,$78,$79,$79,$78,$79,$79,$78,$79
+        .byte $79,$FF,$FF,$79,$7A,$7A,$7A,$7A,$7A,$7A,$7A,$7A,$7A,$7A,$7A,$7A
+        .byte $7A,$7A,$7A,$7A,$7A,$7A,$79,$FF,$FF,$79,$30,$30,$F1,$F2,$F1,$F3
+        .byte $F4,$F2,$F5,$F6,$30,$F7,$F2,$F8,$F9,$30,$30,$30,$79,$FF,$FF,$79
+        .byte $7B,$7B,$7B,$7B,$7B,$7B,$7B,$7B,$7B,$7B,$7B,$7B,$7B,$7B,$7B,$7B
+        .byte $7B,$7B,$79,$FF,$FF,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79
+        .byte $79,$79,$79,$79,$79,$79,$79,$79,$79,$FF,$FF,$79,$79,$79,$79,$79
+        .byte $79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$FF
+        .byte $FF,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79,$79
+        .byte $79,$79,$79,$79,$79,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF
         .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF
 pond_patch:
-        .byte <(StaticMap+457),>(StaticMap+457),$0E,$E2,$E3,$E3,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E3,$E3,$E2
-        .byte <(StaticMap+487),>(StaticMap+487),$12,$DE,$E6,$E7,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$E7,$E6,$E5
-        .byte <(StaticMap+521),>(StaticMap+521),$0E,$DF,$E0,$E0,$E1,$E1,$E1,$E1,$E1,$E1,$E1,$E1,$E0,$E0,$DF
-        .byte $00,$00
+        .byte $C9,$92,$0E,$7C,$7D,$7D,$7E,$7E,$7E,$7E,$7E,$7E,$7E,$7E,$7D,$7D
+        .byte $7C,$E7,$92,$12,$7F,$80,$81,$30,$30,$30,$30,$30,$30,$30,$30,$30
+        .byte $30,$30,$30,$81,$80,$82,$09,$93,$0E,$83,$84,$84,$85,$85,$85,$85
+        .byte $85,$85,$85,$85,$84,$84,$83,$00,$00
 trench_patch:
-        .byte <(StaticMap+395),>(StaticMap+395),$0C,$D3,$D4,$03,$03,$D5,$D6,$01,$01,$D7,$D8,$02,$02
-        .byte <(StaticMap+423),>(StaticMap+423),$03,$D2,$D2,$01
-        .byte <(StaticMap+427),>(StaticMap+427),$0C,$03,$03,$CD,$CE,$01,$01,$AB,$AA,$02,$02,$D1,$02
-        .byte <(StaticMap+439),>(StaticMap+439),$03,$D2,$D2,$01
-        .byte <(StaticMap+455),>(StaticMap+455),$03,$F0,$F1,$F1
-        .byte <(StaticMap+471),>(StaticMap+471),$03,$F0,$F1,$F1
-        .byte $00,$00
+        .byte $8B,$92,$02,$88,$89,$8F,$92,$02,$8A,$8B,$93,$92,$02,$8C,$8D,$A7
+        .byte $92,$02,$8E,$8E,$AB,$92,$02,$30,$30,$AF,$92,$02,$02,$02,$B3,$92
+        .byte $02,$10,$10,$B7,$92,$02,$8E,$8E,$C7,$92,$02,$8F,$8F,$CB,$92,$02
+        .byte $30,$30,$CF,$92,$02,$02,$02,$D3,$92,$02,$10,$10,$D7,$92,$02,$8F
+        .byte $8F,$E7,$92,$02,$90,$90,$EB,$92,$02,$91,$92,$EF,$92,$02,$93,$94
+        .byte $F3,$92,$02,$95,$10,$F7,$92,$02,$90,$90,$00,$00
 pier_patch:
-        .byte <(StaticMap+456),>(StaticMap+456),$0C,$E3,$E3,$E4,$E9,$E4,$E4,$E4,$E4,$E9,$E4,$E3,$E3
-        .byte <(StaticMap+489),>(StaticMap+489),$01,$E8
-        .byte <(StaticMap+493),>(StaticMap+493),$01,$03
-        .byte <(StaticMap+498),>(StaticMap+498),$01,$03
-        .byte <(StaticMap+502),>(StaticMap+502),$01,$E8
+        .byte $C9,$92,$01,$9A,$CD,$92,$01,$9B,$D2,$92,$01,$9B,$D6,$92,$01,$9A
+        .byte $E9,$92,$01,$9C,$ED,$92,$01,$30,$F2,$92,$01,$30,$F6,$92,$01,$9C
         .byte $00,$00
 tpl_rle_0:
-        .byte $20,$43,$2D,$01,$01,$41,$04,$30,$01,$42,$0E,$01,$01,$33,$01,$34
-        .byte $01,$35,$01,$01,$01,$35,$06,$01,$01,$41,$06,$00,$01,$42,$07,$01
-        .byte $01,$33,$01,$34,$01,$35,$01,$01,$01,$35,$01,$37,$01,$38,$01,$02
-        .byte $01,$3C,$01,$3A,$01,$3B,$01,$39,$01,$32,$01,$01,$01,$44,$01,$41
-        .byte $01,$31,$08,$00,$01,$31,$01,$42,$02,$44,$01,$01,$01,$36,$01,$37
-        .byte $01,$38,$01,$02,$01,$3C,$01,$3A,$01,$3B,$01,$3D,$01,$3E,$02,$02
-        .byte $01,$3F,$01,$40,$02,$00,$01,$30,$0F,$00,$01,$30,$01,$00,$01,$3D
-        .byte $01,$3E,$02,$02,$01,$3F,$01,$40,$01,$00,$01,$57,$01,$02,$01,$58
-        .byte $17,$00,$01,$57,$01,$02,$01,$58,$03,$00,$01,$59,$01,$02,$01,$5A
-        .byte $17,$00,$01,$59,$01,$02,$01,$5A,$03,$00,$01,$5B,$01,$02,$01,$5C
-        .byte $17,$00,$01,$5B,$01,$02,$01,$5C,$03,$00,$01,$5D,$01,$02,$01,$5E
-        .byte $17,$00,$01,$5D,$01,$02,$01,$5E,$03,$00,$01,$5F,$01,$02,$01,$60
-        .byte $17,$00,$01,$5F,$01,$02,$01,$60,$04,$00,$01,$61,$01,$02,$01,$62
-        .byte $17,$00,$01,$61,$01,$02,$01,$62,$03,$00,$01,$63,$01,$02,$01,$64
-        .byte $17,$00,$01,$63,$01,$02,$01,$64,$01,$00,$02,$52,$03,$65,$17,$52
-        .byte $03,$65,$01,$52,$60,$D9,$20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$01,$2D,$02,$01,$03,$04,$04,$01,$05,$0E,$02,$01,$06,$01,$07
+        .byte $01,$08,$01,$09,$01,$0A,$01,$0B,$05,$02,$01,$03,$06,$00,$01,$05
+        .byte $05,$02,$01,$0C,$01,$0D,$01,$06,$01,$07,$01,$08,$01,$09,$01,$0A
+        .byte $01,$0E,$01,$0F,$01,$10,$01,$11,$01,$12,$01,$13,$01,$14,$01,$15
+        .byte $01,$02,$01,$16,$01,$03,$01,$17,$08,$00,$01,$17,$01,$05,$02,$16
+        .byte $01,$02,$01,$18,$01,$0E,$01,$0F,$01,$10,$01,$11,$01,$12,$01,$13
+        .byte $01,$19,$01,$1A,$02,$10,$01,$1B,$01,$1C,$02,$00,$01,$04,$0F,$00
+        .byte $01,$04,$01,$00,$01,$19,$01,$1A,$02,$10,$01,$1B,$01,$1C,$01,$00
+        .byte $01,$1D,$01,$10,$01,$1E,$17,$00,$01,$1D,$01,$10,$01,$1E,$03,$00
+        .byte $01,$1F,$01,$10,$01,$20,$17,$00,$01,$1F,$01,$10,$01,$20,$03,$00
+        .byte $01,$21,$01,$10,$01,$22,$17,$00,$01,$21,$01,$10,$01,$22,$03,$00
+        .byte $01,$23,$01,$10,$01,$24,$17,$00,$01,$23,$01,$10,$01,$24,$03,$00
+        .byte $01,$25,$01,$10,$01,$26,$17,$00,$01,$25,$01,$10,$01,$26,$04,$00
+        .byte $01,$27,$01,$10,$01,$28,$17,$00,$01,$27,$01,$10,$01,$28,$03,$00
+        .byte $01,$29,$01,$10,$01,$2A,$17,$00,$01,$29,$01,$10,$01,$2A,$01,$00
+        .byte $02,$2B,$03,$2C,$17,$2B,$03,$2C,$01,$2B,$60,$2D,$20,$2E,$20,$2F
+        .byte $20,$00,$00
 tpl_rle_1:
-        .byte $20,$43,$2D,$01,$01,$41,$04,$30,$01,$42,$0E,$01,$01,$33,$01,$34
-        .byte $01,$35,$01,$01,$01,$35,$06,$01,$01,$41,$06,$00,$01,$42,$07,$01
-        .byte $01,$33,$01,$34,$01,$01,$01,$35,$01,$01,$01,$37,$01,$38,$01,$02
-        .byte $01,$3C,$01,$3A,$01,$3B,$01,$39,$01,$32,$01,$01,$01,$44,$01,$41
-        .byte $01,$31,$08,$00,$01,$31,$01,$42,$02,$44,$01,$01,$01,$36,$01,$37
-        .byte $01,$38,$01,$3C,$01,$3A,$01,$3B,$01,$39,$01,$3D,$01,$3E,$02,$02
-        .byte $01,$3F,$01,$40,$02,$00,$01,$30,$0F,$00,$01,$30,$01,$00,$01,$3D
-        .byte $01,$3E,$01,$02,$01,$3F,$01,$40,$02,$00,$01,$57,$01,$02,$01,$58
-        .byte $17,$00,$01,$57,$01,$58,$04,$00,$01,$59,$01,$02,$01,$5A,$17,$00
-        .byte $01,$59,$01,$5A,$04,$00,$01,$5B,$01,$02,$01,$5C,$17,$00,$01,$5B
-        .byte $01,$5C,$04,$00,$01,$5D,$01,$02,$01,$5E,$17,$00,$01,$5D,$01,$5E
-        .byte $04,$00,$01,$5F,$01,$02,$01,$60,$17,$00,$01,$5F,$01,$60,$05,$00
-        .byte $01,$61,$01,$02,$01,$62,$17,$00,$01,$61,$01,$62,$04,$00,$01,$63
-        .byte $01,$02,$01,$64,$17,$00,$01,$63,$01,$64,$02,$00,$02,$52,$03,$65
-        .byte $17,$52,$02,$65,$02,$52,$60,$D9,$20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$01,$2D,$02,$01,$03,$04,$04,$01,$05,$0E,$02,$01,$06,$01,$07
+        .byte $01,$08,$01,$09,$01,$0A,$01,$0B,$05,$02,$01,$03,$06,$00,$01,$05
+        .byte $05,$02,$01,$0C,$01,$0D,$01,$06,$01,$07,$01,$08,$01,$09,$01,$0A
+        .byte $01,$0E,$01,$0F,$01,$10,$01,$11,$01,$12,$01,$13,$01,$14,$01,$15
+        .byte $01,$02,$01,$16,$01,$03,$01,$17,$08,$00,$01,$17,$01,$05,$02,$16
+        .byte $01,$02,$01,$18,$01,$0E,$01,$0F,$01,$10,$01,$11,$01,$12,$01,$13
+        .byte $01,$19,$01,$1A,$02,$10,$01,$1B,$01,$1C,$02,$00,$01,$04,$0F,$00
+        .byte $01,$04,$01,$00,$01,$19,$01,$1A,$02,$10,$01,$1B,$01,$1C,$01,$00
+        .byte $01,$1D,$01,$10,$01,$1E,$17,$00,$01,$1D,$01,$10,$01,$1E,$03,$00
+        .byte $01,$1F,$01,$10,$01,$20,$17,$00,$01,$1F,$01,$10,$01,$20,$03,$00
+        .byte $01,$21,$01,$10,$01,$22,$17,$00,$01,$21,$01,$10,$01,$22,$03,$00
+        .byte $01,$23,$01,$10,$01,$24,$17,$00,$01,$23,$01,$10,$01,$24,$03,$00
+        .byte $01,$25,$01,$10,$01,$26,$17,$00,$01,$25,$01,$10,$01,$26,$04,$00
+        .byte $01,$27,$01,$10,$01,$28,$17,$00,$01,$27,$01,$10,$01,$28,$03,$00
+        .byte $01,$29,$01,$10,$01,$2A,$17,$00,$01,$29,$01,$10,$01,$2A,$01,$00
+        .byte $02,$2B,$03,$2C,$17,$2B,$03,$2C,$01,$2B,$60,$2D,$20,$2E,$20,$2F
+        .byte $20,$00,$00
 tpl_rle_2:
-        .byte $20,$43,$2E,$01,$01,$41,$03,$30,$01,$42,$10,$01,$01,$33,$01,$34
-        .byte $01,$01,$01,$35,$06,$01,$01,$41,$05,$00,$01,$42,$07,$01,$01,$33
-        .byte $01,$34,$01,$01,$01,$35,$02,$01,$01,$36,$01,$37,$01,$38,$01,$3C
-        .byte $01,$3A,$01,$3B,$01,$39,$01,$32,$02,$44,$01,$41,$01,$31,$07,$00
-        .byte $01,$31,$01,$42,$02,$44,$01,$01,$01,$36,$01,$37,$01,$38,$01,$3C
-        .byte $01,$3A,$01,$3B,$01,$39,$01,$30,$01,$00,$01,$3D,$01,$3E,$01,$02
-        .byte $01,$3F,$01,$40,$11,$00,$01,$30,$01,$00,$01,$3D,$01,$3E,$01,$02
-        .byte $01,$3F,$01,$40,$04,$00,$01,$57,$01,$58,$16,$00,$01,$57,$01,$58
-        .byte $06,$00,$01,$59,$01,$5A,$16,$00,$01,$59,$01,$5A,$06,$00,$01,$5B
-        .byte $01,$5C,$16,$00,$01,$5B,$01,$5C,$06,$00,$01,$5D,$01,$5E,$16,$00
-        .byte $01,$5D,$01,$5E,$06,$00,$01,$5F,$01,$60,$16,$00,$01,$5F,$01,$60
-        .byte $07,$00,$01,$61,$01,$62,$16,$00,$01,$61,$01,$62,$06,$00,$01,$63
-        .byte $01,$64,$16,$00,$01,$63,$01,$64,$02,$00,$04,$52,$02,$65,$16,$52
-        .byte $02,$65,$02,$52,$60,$D9,$20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$01,$2E,$02,$01,$03,$03,$04,$01,$05,$0E,$02,$01,$0C,$01,$0D
+        .byte $01,$06,$01,$07,$01,$09,$01,$0A,$01,$0B,$05,$02,$01,$03,$05,$00
+        .byte $01,$05,$05,$02,$01,$0C,$01,$0D,$01,$06,$01,$07,$01,$09,$01,$0A
+        .byte $01,$0B,$01,$02,$01,$18,$01,$0E,$01,$0F,$01,$11,$01,$12,$01,$13
+        .byte $01,$14,$01,$15,$02,$16,$01,$03,$01,$17,$07,$00,$01,$17,$01,$05
+        .byte $02,$16,$01,$02,$01,$18,$01,$0E,$01,$0F,$01,$11,$01,$12,$01,$13
+        .byte $01,$14,$01,$04,$01,$00,$01,$19,$01,$1A,$01,$10,$01,$1B,$01,$1C
+        .byte $11,$00,$01,$04,$01,$00,$01,$19,$01,$1A,$01,$10,$01,$1B,$01,$1C
+        .byte $04,$00,$01,$1D,$01,$1E,$16,$00,$01,$1D,$01,$1E,$06,$00,$01,$1F
+        .byte $01,$20,$16,$00,$01,$1F,$01,$20,$06,$00,$01,$21,$01,$22,$16,$00
+        .byte $01,$21,$01,$22,$06,$00,$01,$23,$01,$24,$16,$00,$01,$23,$01,$24
+        .byte $06,$00,$01,$25,$01,$26,$16,$00,$01,$25,$01,$26,$07,$00,$01,$27
+        .byte $01,$28,$16,$00,$01,$27,$01,$28,$06,$00,$01,$29,$01,$2A,$16,$00
+        .byte $01,$29,$01,$2A,$02,$00,$04,$2B,$02,$2C,$16,$2B,$02,$2C,$02,$2B
+        .byte $60,$2D,$20,$2E,$20,$2F,$20,$00,$00
 tpl_rle_3:
-        .byte $20,$43,$2E,$01,$01,$41,$03,$30,$01,$42,$10,$01,$01,$33,$01,$34
-        .byte $01,$01,$01,$35,$06,$01,$01,$41,$05,$00,$01,$42,$07,$01,$01,$33
-        .byte $01,$34,$01,$35,$01,$01,$01,$35,$01,$01,$01,$36,$01,$37,$01,$38
-        .byte $01,$3C,$01,$3A,$01,$3B,$01,$39,$01,$32,$02,$44,$01,$41,$01,$31
-        .byte $07,$00,$01,$31,$01,$42,$02,$44,$01,$01,$01,$36,$01,$37,$01,$38
-        .byte $01,$02,$01,$3C,$01,$3A,$01,$3B,$01,$30,$01,$00,$01,$3D,$01,$3E
-        .byte $01,$02,$01,$3F,$01,$40,$11,$00,$01,$30,$01,$00,$01,$3D,$01,$3E
-        .byte $02,$02,$01,$3F,$01,$40,$03,$00,$01,$57,$01,$58,$16,$00,$01,$57
-        .byte $01,$02,$01,$58,$05,$00,$01,$59,$01,$5A,$16,$00,$01,$59,$01,$02
-        .byte $01,$5A,$05,$00,$01,$5B,$01,$5C,$16,$00,$01,$5B,$01,$02,$01,$5C
-        .byte $05,$00,$01,$5D,$01,$5E,$16,$00,$01,$5D,$01,$02,$01,$5E,$05,$00
-        .byte $01,$5F,$01,$60,$16,$00,$01,$5F,$01,$02,$01,$60,$06,$00,$01,$61
-        .byte $01,$62,$16,$00,$01,$61,$01,$02,$01,$62,$05,$00,$01,$63,$01,$64
-        .byte $16,$00,$01,$63,$01,$02,$01,$64,$01,$00,$04,$52,$02,$65,$16,$52
-        .byte $03,$65,$01,$52,$60,$D9,$20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$01,$2E,$02,$01,$03,$03,$04,$01,$05,$0E,$02,$01,$0C,$01,$0D
+        .byte $01,$06,$01,$07,$01,$09,$01,$0A,$01,$0B,$05,$02,$01,$03,$05,$00
+        .byte $01,$05,$05,$02,$01,$0C,$01,$0D,$01,$06,$01,$07,$01,$09,$01,$0A
+        .byte $01,$0B,$01,$02,$01,$18,$01,$0E,$01,$0F,$01,$11,$01,$12,$01,$13
+        .byte $01,$14,$01,$15,$02,$16,$01,$03,$01,$17,$07,$00,$01,$17,$01,$05
+        .byte $02,$16,$01,$02,$01,$18,$01,$0E,$01,$0F,$01,$11,$01,$12,$01,$13
+        .byte $01,$14,$01,$04,$01,$00,$01,$19,$01,$1A,$01,$10,$01,$1B,$01,$1C
+        .byte $11,$00,$01,$04,$01,$00,$01,$19,$01,$1A,$01,$10,$01,$1B,$01,$1C
+        .byte $04,$00,$01,$1D,$01,$1E,$16,$00,$01,$1D,$01,$1E,$06,$00,$01,$1F
+        .byte $01,$20,$16,$00,$01,$1F,$01,$20,$06,$00,$01,$21,$01,$22,$16,$00
+        .byte $01,$21,$01,$22,$06,$00,$01,$23,$01,$24,$16,$00,$01,$23,$01,$24
+        .byte $06,$00,$01,$25,$01,$26,$16,$00,$01,$25,$01,$26,$07,$00,$01,$27
+        .byte $01,$28,$16,$00,$01,$27,$01,$28,$06,$00,$01,$29,$01,$2A,$16,$00
+        .byte $01,$29,$01,$2A,$02,$00,$04,$2B,$02,$2C,$16,$2B,$02,$2C,$02,$2B
+        .byte $60,$2D,$20,$2E,$20,$2F,$20,$00,$00
 tpl_rle_4:
-        .byte $20,$00,$20,$03,$20,$04,$20,$05,$20,$06,$01,$0F,$01,$10,$01,$11
-        .byte $01,$0C,$01,$0D,$01,$10,$01,$11,$01,$07,$01,$0B,$01,$07,$01,$08
-        .byte $01,$09,$01,$0A,$01,$0B,$01,$0C,$01,$0D,$01,$0E,$01,$00,$01,$0F
-        .byte $01,$10,$01,$11,$01,$07,$01,$0B,$01,$07,$01,$08,$01,$0A,$01,$0B
-        .byte $01,$0C,$01,$0D,$01,$0E,$01,$0F,$01,$10,$40,$00,$08,$01,$01,$A4
-        .byte $01,$01,$01,$A5,$01,$01,$01,$A6,$01,$A7,$01,$A8,$01,$A9,$01,$CF
-        .byte $01,$CE,$01,$CD,$01,$CC,$01,$A4,$11,$01,$01,$AA,$01,$01,$01,$AB
-        .byte $01,$01,$01,$AA,$02,$01,$01,$AC,$01,$AD,$02,$01,$01,$D0,$01,$AA
-        .byte $01,$01,$01,$AB,$01,$AC,$03,$01,$01,$AC,$09,$01,$01,$AE,$04,$01
-        .byte $01,$AE,$04,$01,$01,$AE,$04,$01,$01,$D1,$04,$01,$01,$D1,$04,$01
-        .byte $01,$D1,$63,$01,$60,$D9,$20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$00,$20,$30,$20,$31,$20,$32,$20,$33,$01,$34,$01,$35,$01,$36
+        .byte $01,$37,$01,$38,$01,$35,$01,$36,$01,$39,$01,$3A,$01,$39,$01,$3B
+        .byte $01,$3C,$01,$3D,$01,$3A,$01,$37,$01,$38,$01,$3E,$01,$00,$01,$34
+        .byte $01,$35,$01,$36,$01,$39,$01,$3A,$01,$39,$01,$3B,$01,$3D,$01,$3A
+        .byte $01,$37,$01,$38,$01,$3E,$01,$34,$01,$35,$40,$00,$08,$3F,$01,$40
+        .byte $01,$3F,$01,$41,$01,$40,$01,$42,$01,$43,$01,$44,$01,$45,$01,$46
+        .byte $01,$47,$01,$48,$01,$49,$01,$40,$01,$41,$01,$3F,$01,$40,$08,$3F
+        .byte $06,$4A,$01,$4B,$01,$4A,$01,$4C,$01,$4A,$01,$4B,$01,$4C,$01,$4A
+        .byte $01,$4D,$01,$4E,$02,$4A,$01,$4F,$01,$4B,$01,$4A,$01,$4C,$01,$4D
+        .byte $01,$4A,$01,$4C,$01,$4A,$01,$4D,$06,$4A,$03,$50,$01,$51,$04,$50
+        .byte $01,$51,$04,$50,$01,$51,$04,$50,$01,$52,$04,$50,$01,$52,$04,$50
+        .byte $01,$52,$23,$50,$20,$02,$20,$53,$60,$2D,$20,$2E,$20,$2F,$20,$00
+        .byte $00
 tpl_rle_5:
-        .byte $20,$00,$20,$03,$20,$04,$20,$05,$20,$06,$01,$24,$01,$22,$02,$21
-        .byte $02,$22,$01,$21,$03,$1D,$01,$1E,$01,$1F,$01,$20,$01,$1D,$01,$21
-        .byte $01,$22,$01,$23,$01,$01,$01,$24,$01,$22,$01,$21,$03,$1D,$01,$1E
-        .byte $01,$20,$01,$1D,$01,$21,$01,$22,$01,$23,$01,$24,$01,$22,$48,$01
-        .byte $01,$A4,$01,$01,$01,$A5,$01,$01,$01,$A6,$01,$A7,$01,$A8,$01,$A9
-        .byte $01,$CF,$01,$CE,$01,$CD,$01,$CC,$01,$A4,$11,$01,$01,$AA,$01,$01
-        .byte $01,$AB,$01,$01,$01,$AA,$02,$01,$01,$AC,$01,$AD,$02,$01,$01,$D0
-        .byte $01,$AA,$01,$01,$01,$AB,$01,$AC,$03,$01,$01,$AC,$09,$01,$01,$AE
-        .byte $04,$01,$01,$AE,$04,$01,$01,$AE,$04,$01,$01,$D1,$04,$01,$01,$D1
-        .byte $04,$01,$01,$D1,$63,$01,$60,$D9,$20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$00,$20,$30,$20,$31,$20,$32,$20,$33,$01,$54,$01,$55,$01,$56
+        .byte $01,$57,$01,$58,$01,$55,$01,$56,$01,$59,$01,$5A,$01,$59,$01,$5B
+        .byte $01,$5C,$01,$5D,$01,$5A,$01,$57,$01,$58,$01,$5E,$01,$02,$01,$54
+        .byte $01,$55,$01,$56,$01,$59,$01,$5A,$01,$59,$01,$5B,$01,$5D,$01,$5A
+        .byte $01,$57,$01,$58,$01,$5E,$01,$54,$01,$55,$40,$02,$08,$3F,$01,$40
+        .byte $01,$3F,$01,$41,$01,$40,$01,$42,$01,$43,$01,$44,$01,$45,$01,$46
+        .byte $01,$47,$01,$48,$01,$49,$01,$40,$01,$41,$01,$3F,$01,$40,$08,$3F
+        .byte $06,$4A,$01,$4B,$01,$4A,$01,$4C,$01,$4A,$01,$4B,$01,$4C,$01,$4A
+        .byte $01,$4D,$01,$4E,$02,$4A,$01,$4F,$01,$4B,$01,$4A,$01,$4C,$01,$4D
+        .byte $01,$4A,$01,$4C,$01,$4A,$01,$4D,$06,$4A,$03,$50,$01,$51,$04,$50
+        .byte $01,$51,$04,$50,$01,$51,$04,$50,$01,$52,$04,$50,$01,$52,$04,$50
+        .byte $01,$52,$23,$50,$20,$02,$20,$53,$60,$2D,$20,$2E,$20,$2F,$20,$00
+        .byte $00
 tpl_rle_6:
-        .byte $20,$00,$20,$02,$20,$2D,$20,$2E,$20,$2F,$01,$1A,$01,$1B,$01,$1C
-        .byte $01,$17,$01,$18,$01,$1B,$01,$1C,$01,$12,$01,$16,$01,$12,$01,$13
-        .byte $01,$14,$01,$15,$01,$16,$01,$17,$01,$18,$01,$19,$01,$00,$01,$1A
-        .byte $01,$1B,$01,$1C,$01,$12,$01,$16,$01,$12,$01,$13,$01,$15,$01,$16
-        .byte $01,$17,$01,$18,$01,$19,$01,$1A,$01,$1B,$40,$00,$08,$01,$01,$A4
-        .byte $01,$01,$01,$A5,$01,$01,$01,$A6,$01,$A7,$01,$A8,$01,$A9,$01,$CF
-        .byte $01,$CE,$01,$CD,$01,$CC,$01,$A4,$11,$01,$01,$AA,$01,$01,$01,$AB
-        .byte $01,$01,$01,$AA,$02,$01,$01,$AC,$01,$AD,$02,$01,$01,$D0,$01,$AA
-        .byte $01,$01,$01,$AB,$01,$AC,$03,$01,$01,$AC,$09,$01,$01,$AE,$04,$01
-        .byte $01,$AE,$04,$01,$01,$AE,$04,$01,$01,$D1,$04,$01,$01,$D1,$04,$01
-        .byte $01,$D1,$63,$01,$60,$D9,$20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$00,$20,$10,$20,$5F,$20,$60,$20,$61,$01,$62,$01,$63,$01,$64
+        .byte $01,$65,$01,$66,$01,$63,$01,$64,$01,$67,$01,$68,$01,$67,$01,$69
+        .byte $01,$6A,$01,$6B,$01,$68,$01,$65,$01,$66,$01,$6C,$01,$02,$01,$62
+        .byte $01,$63,$01,$64,$01,$67,$01,$68,$01,$67,$01,$69,$01,$6B,$01,$68
+        .byte $01,$65,$01,$66,$01,$6C,$01,$62,$01,$63,$40,$02,$08,$3F,$01,$40
+        .byte $01,$3F,$01,$41,$01,$40,$01,$42,$01,$43,$01,$44,$01,$45,$01,$46
+        .byte $01,$47,$01,$48,$01,$49,$01,$40,$01,$41,$01,$3F,$01,$40,$08,$3F
+        .byte $06,$4A,$01,$4B,$01,$4A,$01,$4C,$01,$4A,$01,$4B,$01,$4C,$01,$4A
+        .byte $01,$4D,$01,$4E,$02,$4A,$01,$4F,$01,$4B,$01,$4A,$01,$4C,$01,$4D
+        .byte $01,$4A,$01,$4C,$01,$4A,$01,$4D,$06,$4A,$03,$50,$01,$51,$04,$50
+        .byte $01,$51,$04,$50,$01,$51,$04,$50,$01,$52,$04,$50,$01,$52,$04,$50
+        .byte $01,$52,$23,$50,$20,$02,$20,$53,$60,$2D,$20,$2E,$20,$2F,$20,$00
+        .byte $00
 tpl_rle_7:
-        .byte $20,$00,$20,$02,$20,$2D,$20,$2E,$20,$2F,$01,$27,$01,$2B,$01,$2C
-        .byte $01,$29,$01,$2A,$01,$2B,$01,$2C,$01,$25,$01,$28,$01,$25,$01,$26
-        .byte $01,$27,$01,$26,$01,$28,$01,$29,$01,$2A,$01,$27,$01,$01,$01,$27
-        .byte $01,$2B,$01,$2C,$01,$25,$01,$28,$01,$25,$02,$26,$01,$28,$01,$29
-        .byte $01,$2A,$02,$27,$01,$2B,$48,$01,$01,$A4,$01,$01,$01,$A5,$01,$01
-        .byte $01,$A6,$01,$A7,$01,$A8,$01,$A9,$01,$CF,$01,$CE,$01,$CD,$01,$CC
-        .byte $01,$A4,$11,$01,$01,$AA,$01,$01,$01,$AB,$01,$01,$01,$AA,$02,$01
-        .byte $01,$AC,$01,$AD,$02,$01,$01,$D0,$01,$AA,$01,$01,$01,$AB,$01,$AC
-        .byte $03,$01,$01,$AC,$09,$01,$01,$AE,$04,$01,$01,$AE,$04,$01,$01,$AE
-        .byte $04,$01,$01,$D1,$04,$01,$01,$D1,$04,$01,$01,$D1,$63,$01,$60,$D9
-        .byte $20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$00,$20,$10,$20,$5F,$20,$60,$20,$61,$01,$6D,$01,$6E,$01,$6F
+        .byte $01,$70,$01,$71,$01,$6E,$01,$6F,$01,$72,$01,$73,$01,$72,$01,$74
+        .byte $01,$75,$01,$76,$01,$73,$01,$70,$01,$71,$01,$77,$01,$00,$01,$6D
+        .byte $01,$6E,$01,$6F,$01,$72,$01,$73,$01,$72,$01,$74,$01,$76,$01,$73
+        .byte $01,$70,$01,$71,$01,$77,$01,$6D,$01,$6E,$40,$00,$08,$3F,$01,$40
+        .byte $01,$3F,$01,$41,$01,$40,$01,$42,$01,$43,$01,$44,$01,$45,$01,$46
+        .byte $01,$47,$01,$48,$01,$49,$01,$40,$01,$41,$01,$3F,$01,$40,$08,$3F
+        .byte $06,$4A,$01,$4B,$01,$4A,$01,$4C,$01,$4A,$01,$4B,$01,$4C,$01,$4A
+        .byte $01,$4D,$01,$4E,$02,$4A,$01,$4F,$01,$4B,$01,$4A,$01,$4C,$01,$4D
+        .byte $01,$4A,$01,$4C,$01,$4A,$01,$4D,$06,$4A,$03,$50,$01,$51,$04,$50
+        .byte $01,$51,$04,$50,$01,$51,$04,$50,$01,$52,$04,$50,$01,$52,$04,$50
+        .byte $01,$52,$23,$50,$20,$02,$20,$53,$60,$2D,$20,$2E,$20,$2F,$20,$00
+        .byte $00
 tpl_rle_8:
-        .byte $20,$00,$20,$03,$20,$04,$20,$05,$20,$06,$01,$0F,$01,$10,$01,$11
-        .byte $01,$0C,$01,$0D,$01,$10,$01,$11,$01,$07,$01,$0B,$01,$07,$01,$08
-        .byte $01,$09,$01,$0A,$01,$0B,$01,$0C,$01,$0D,$01,$0E,$01,$00,$01,$0F
-        .byte $01,$10,$01,$11,$01,$07,$01,$0B,$01,$07,$01,$08,$01,$0A,$01,$0B
-        .byte $01,$0C,$01,$0D,$01,$0E,$01,$0F,$01,$10,$E0,$00,$20,$52,$60,$D9
-        .byte $20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$00,$20,$30,$20,$31,$20,$32,$20,$33,$01,$34,$01,$35,$01,$36
+        .byte $01,$37,$01,$38,$01,$35,$01,$36,$01,$39,$01,$3A,$01,$39,$01,$3B
+        .byte $01,$3C,$01,$3D,$01,$3A,$01,$37,$01,$38,$01,$3E,$01,$00,$01,$34
+        .byte $01,$35,$01,$36,$01,$39,$01,$3A,$01,$39,$01,$3B,$01,$3D,$01,$3A
+        .byte $01,$37,$01,$38,$01,$3E,$01,$34,$01,$35,$E0,$00,$20,$2B,$60,$2D
+        .byte $20,$2E,$20,$2F,$20,$00,$00
 tpl_rle_9:
-        .byte $20,$00,$20,$02,$20,$2D,$20,$2E,$20,$2F,$01,$1A,$01,$1B,$01,$1C
-        .byte $01,$17,$01,$18,$01,$1B,$01,$1C,$01,$12,$01,$16,$01,$12,$01,$13
-        .byte $01,$14,$01,$15,$01,$16,$01,$17,$01,$18,$01,$19,$01,$00,$01,$1A
-        .byte $01,$1B,$01,$1C,$01,$12,$01,$16,$01,$12,$01,$13,$01,$15,$01,$16
-        .byte $01,$17,$01,$18,$01,$19,$01,$1A,$01,$1B,$E0,$00,$20,$52,$60,$D9
-        .byte $20,$DD,$20,$01,$20,$00,$00
+        .byte $20,$00,$20,$10,$20,$5F,$20,$60,$20,$61,$01,$6D,$01,$6E,$01,$6F
+        .byte $01,$70,$01,$71,$01,$6E,$01,$6F,$01,$72,$01,$73,$01,$72,$01,$74
+        .byte $01,$75,$01,$76,$01,$73,$01,$70,$01,$71,$01,$77,$01,$00,$01,$6D
+        .byte $01,$6E,$01,$6F,$01,$72,$01,$73,$01,$72,$01,$74,$01,$76,$01,$73
+        .byte $01,$70,$01,$71,$01,$77,$01,$6D,$01,$6E,$E0,$00,$20,$2B,$60,$2D
+        .byte $20,$2E,$20,$2F,$20,$00,$00
 tpl_ptrs:
-        .word tpl_rle_0,tpl_rle_1,tpl_rle_2,tpl_rle_3,tpl_rle_4,tpl_rle_5,tpl_rle_6,tpl_rle_7,tpl_rle_8,tpl_rle_9
+        .word tpl_rle_0,tpl_rle_1,tpl_rle_2,tpl_rle_3,tpl_rle_5,tpl_rle_5,tpl_rle_6,tpl_rle_6,tpl_rle_5,tpl_rle_6
 vine_f0:
-        .byte $05,$FF,$4A,$06,$FE,$6F,$06,$FF,$70,$07,$FD,$71,$07,$FE,$72
-        .byte $08,$FC,$71,$08,$FD,$73,$09,$FB,$74,$09,$FC,$75,$FF
+        .byte $05,$FF,$BB,$06,$FE,$BC,$06,$FF,$C7,$07,$FD,$BD,$07,$FE,$C0,$08
+        .byte $FC,$BD,$08,$FD,$BE,$09,$FB,$BF,$09,$FC,$C0,$FF
 vine_f1:
-        .byte $05,$FF,$45,$05,$00,$46,$06,$FE,$76,$06,$FF,$77,$07,$FE,$78
-        .byte $08,$FD,$79,$08,$FE,$7A,$09,$FC,$6F,$09,$FD,$7B,$0A,$FC,$7C
-        .byte $FF
+        .byte $05,$FF,$C3,$05,$00,$00,$06,$FE,$00,$06,$FF,$C1,$07,$FE,$C2,$08
+        .byte $FD,$C3,$08,$FE,$00,$09,$FC,$BC,$09,$FD,$C4,$0A,$FC,$C4,$FF
 vine_f2:
-        .byte $05,$FF,$47,$05,$00,$48,$06,$FF,$7D,$07,$FE,$76,$07,$FF,$7E
-        .byte $08,$FE,$4A,$09,$FD,$47,$09,$FE,$7F,$0A,$FD,$80,$0B,$FD,$81
-        .byte $FF
+        .byte $05,$FF,$CA,$05,$00,$CB,$06,$FF,$C5,$07,$FE,$00,$07,$FF,$C6,$08
+        .byte $FE,$BB,$09,$FD,$BD,$09,$FE,$C7,$0A,$FD,$C8,$0B,$FD,$00,$FF
 vine_f3:
-        .byte $05,$00,$49,$06,$FF,$71,$06,$00,$82,$07,$FF,$83,$08,$FF,$84
-        .byte $09,$FF,$85,$0A,$FE,$86,$0A,$FF,$87,$0B,$FE,$88,$FF
+        .byte $05,$00,$C9,$06,$FF,$CA,$06,$00,$CB,$07,$FF,$CC,$08,$FF,$CD,$09
+        .byte $FF,$CE,$0A,$FE,$BD,$0A,$FF,$CF,$0B,$FE,$D0,$FF
 vine_f4:
-        .byte $05,$00,$4B,$06,$00,$4B,$07,$00,$4B,$08,$00,$4B,$09,$00,$4B
-        .byte $0A,$00,$4B,$0B,$00,$4B,$FF
+        .byte $05,$00,$B4,$06,$00,$B4,$07,$00,$B4,$08,$00,$B4,$09,$00,$B4,$0A
+        .byte $00,$B4,$0B,$00,$B4,$FF
 vine_f5:
-        .byte $05,$00,$50,$06,$00,$9D,$06,$01,$9C,$07,$01,$9E,$08,$01,$9F
-        .byte $09,$01,$A0,$0A,$01,$A2,$0A,$02,$A1,$0B,$02,$A3,$FF
+        .byte $05,$00,$D1,$06,$00,$D6,$06,$01,$D7,$07,$01,$D2,$08,$01,$D3,$09
+        .byte $01,$D4,$0A,$01,$DD,$0A,$02,$DB,$0B,$02,$D5,$FF
 vine_f6:
-        .byte $05,$00,$4F,$05,$01,$4E,$06,$01,$96,$07,$01,$97,$07,$02,$90
-        .byte $08,$02,$51,$09,$02,$99,$09,$03,$98,$0A,$03,$9A,$0B,$03,$9B
-        .byte $FF
+        .byte $05,$00,$D6,$05,$01,$D7,$06,$01,$D8,$07,$01,$D9,$07,$02,$00,$08
+        .byte $02,$DA,$09,$02,$E3,$09,$03,$DB,$0A,$03,$DC,$0B,$03,$00,$FF
 vine_f7:
-        .byte $05,$00,$4D,$05,$01,$4C,$06,$01,$91,$06,$02,$90,$07,$02,$92
-        .byte $08,$02,$4D,$08,$03,$93,$09,$03,$94,$09,$04,$89,$0A,$04,$95
-        .byte $FF
+        .byte $05,$00,$DD,$05,$01,$E0,$06,$01,$DE,$06,$02,$00,$07,$02,$DF,$08
+        .byte $02,$00,$08,$03,$E0,$09,$03,$E2,$09,$04,$E1,$0A,$04,$E2,$FF
 vine_f8:
-        .byte $05,$01,$51,$06,$01,$8A,$06,$02,$89,$07,$02,$8C,$07,$03,$8B
-        .byte $08,$03,$8D,$08,$04,$8B,$09,$04,$8F,$09,$05,$8E,$FF
+        .byte $05,$01,$DA,$06,$01,$E3,$06,$02,$E1,$07,$02,$E6,$07,$03,$E4,$08
+        .byte $03,$E5,$08,$04,$E4,$09,$04,$E6,$09,$05,$E7,$FF
 vine_frame_ptrs:
         .word vine_f0,vine_f1,vine_f2,vine_f3,vine_f4,vine_f5,vine_f6,vine_f7,vine_f8
-; Coleco $9573 exact tip Y
 vine_tip_dy:
         .byte $4E,$52,$57,$5C,$5E,$5C,$57,$52,$4E
-; Coleco $9573 exact Vine 1 tip X
 vine1_tip_dx:
         .byte $1C,$22,$2A,$36,$45,$54,$60,$68,$6E
-; Coleco $9573 exact Vine 2 tip X
 vine2_tip_dx:
         .byte $7C,$82,$8A,$96,$A5,$B4,$C0,$C8,$CE
 pier_f00:
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$B0,$B1,$B2,$BF,$C0,$C1
+        .byte $00,$00,$00,$9D,$9E,$9F,$A0,$A1,$A2
 pier_f01:
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$AF,$AF,$AF,$BB,$BA,$BC
+        .byte $00,$00,$00,$A3,$A3,$A3,$A4,$A5,$A6
 pier_f02:
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $B3,$B3,$B3,$B7,$B8,$B9,$C9,$CA,$CB
+        .byte $A7,$A7,$A7,$A8,$A9,$AA,$AB,$AC,$AD
 pier_f03:
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $B3,$B3,$B3,$B4,$B5,$B6,$C4,$C5,$C6
+        .byte $A7,$A7,$A7,$AE,$AF,$B0,$B1,$B2,$B3
 pier_f04:
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $B0,$B1,$B2,$BF,$C0,$C1,$00,$4B,$00
+        .byte $9D,$9E,$9F,$A0,$A1,$A2,$00,$B4,$00
 pier_f05:
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $AF,$AF,$AF,$BB,$BA,$BC,$00,$4B,$00
+        .byte $A3,$A3,$A3,$A4,$A5,$A6,$00,$B4,$00
 pier_f06:
-        .byte $00,$00,$00,$00,$00,$00,$B3,$B3,$B3
-        .byte $B7,$B8,$B9,$C9,$CA,$CB,$00,$4B,$00
+        .byte $00,$00,$00,$00,$00,$00,$A7,$A7,$A7
+        .byte $A8,$A9,$AA,$AB,$AC,$AD,$00,$B4,$00
 pier_f07:
-        .byte $00,$00,$00,$00,$00,$00,$B3,$B3,$B3
-        .byte $B4,$B5,$B6,$C4,$C5,$C6,$00,$4B,$00
+        .byte $00,$00,$00,$00,$00,$00,$A7,$A7,$A7
+        .byte $AE,$AF,$B0,$B1,$B2,$B3,$00,$B4,$00
 pier_f08:
-        .byte $00,$00,$00,$00,$00,$00,$B0,$B1,$B2
-        .byte $BF,$C0,$C1,$00,$4B,$00,$00,$4B,$00
+        .byte $00,$00,$00,$00,$00,$00,$9D,$9E,$9F
+        .byte $A0,$A1,$A2,$00,$B4,$00,$00,$B4,$00
 pier_f09:
-        .byte $00,$00,$00,$00,$00,$00,$AF,$AF,$AF
-        .byte $BB,$BA,$BC,$00,$4B,$00,$00,$4B,$00
+        .byte $00,$00,$00,$00,$00,$00,$A3,$A3,$A3
+        .byte $A4,$A5,$A6,$00,$B4,$00,$00,$B4,$00
 pier_f10:
-        .byte $00,$00,$00,$B3,$B3,$B3,$B7,$B8,$B9
-        .byte $C9,$CA,$CB,$00,$4B,$00,$00,$4B,$00
+        .byte $00,$00,$00,$A7,$A7,$A7,$A8,$A9,$AA
+        .byte $AB,$AC,$AD,$00,$B4,$00,$00,$B4,$00
 pier_f11:
-        .byte $00,$00,$00,$B3,$B3,$B3,$B4,$B5,$B6
-        .byte $C4,$C5,$C6,$00,$4B,$00,$00,$4B,$00
+        .byte $00,$00,$00,$A7,$A7,$A7,$AE,$AF,$B0
+        .byte $B1,$B2,$B3,$00,$B4,$00,$00,$B4,$00
 pier_f12:
-        .byte $00,$00,$00,$B0,$B1,$B2,$BF,$C0,$C1
-        .byte $00,$4B,$00,$00,$4B,$00,$00,$4B,$00
+        .byte $00,$00,$00,$9D,$9E,$9F,$A0,$A1,$A2
+        .byte $00,$B4,$00,$00,$B4,$00,$00,$B4,$00
 pier_f13:
-        .byte $00,$00,$00,$AF,$AF,$AF,$BB,$BA,$BC
-        .byte $00,$4B,$00,$00,$4B,$00,$00,$4B,$00
+        .byte $00,$00,$00,$A3,$A3,$A3,$A4,$A5,$A6
+        .byte $00,$B4,$00,$00,$B4,$00,$00,$B4,$00
 pier_f14:
-        .byte $B3,$B3,$B3,$B7,$B8,$B9,$C9,$CA,$CB
-        .byte $00,$4B,$00,$00,$4B,$00,$00,$4B,$00
+        .byte $A7,$A7,$A7,$A8,$A9,$AA,$AB,$AC,$AD
+        .byte $00,$B4,$00,$00,$B4,$00,$00,$B4,$00
 pier_f15:
-        .byte $B3,$B3,$B3,$B4,$B5,$B6,$C4,$C5,$C6
-        .byte $C7,$4B,$C8,$00,$4B,$00,$00,$4B,$00
+        .byte $A7,$A7,$A7,$AE,$AF,$B0,$B1,$B2,$B3
+        .byte $B5,$B4,$B6,$00,$B4,$00,$00,$B4,$00
 pier_f16:
-        .byte $B0,$B1,$B2,$BF,$C0,$C1,$C2,$4B,$C3
-        .byte $00,$4B,$00,$00,$4B,$00,$00,$4B,$00
+        .byte $9D,$9E,$9F,$A0,$A1,$A2,$B7,$B4,$B8
+        .byte $00,$B4,$00,$00,$B4,$00,$00,$B4,$00
 pier_f17:
-        .byte $AF,$AF,$AF,$BB,$BA,$BC,$BE,$4B,$BD
-        .byte $00,$4B,$00,$00,$4B,$00,$00,$4B,$00
+        .byte $A3,$A3,$A3,$A4,$A5,$A6,$B9,$B4,$BA
+        .byte $00,$B4,$00,$00,$B4,$00,$00,$B4,$00
 pier_frame_ptrs:
         .word pier_f00,pier_f01,pier_f02,pier_f03,pier_f04,pier_f05,pier_f06,pier_f07,pier_f08,pier_f09,pier_f10,pier_f11,pier_f12,pier_f13,pier_f14,pier_f15,pier_f16,pier_f17
 pier_y_tbl:
-        .byte $52,$52,$4E,$4E,$4A,$4A,$46,$46,$42,$42,$3E,$3E,$3A,$3A,$36,$36
-        .byte $32,$32
-shr_lo_0:
-        .byte $00,$01,$02,$03,$04,$05,$06,$07,$08,$09,$0A,$0B,$0C,$0D,$0E,$0F
-        .byte $10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$1A,$1B,$1C,$1D,$1E,$1F
-        .byte $20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$2A,$2B,$2C,$2D,$2E,$2F
-        .byte $30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$3A,$3B,$3C,$3D,$3E,$3F
-        .byte $40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$4A,$4B,$4C,$4D,$4E,$4F
-        .byte $50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$5A,$5B,$5C,$5D,$5E,$5F
-        .byte $60,$61,$62,$63,$64,$65,$66,$67,$68,$69,$6A,$6B,$6C,$6D,$6E,$6F
-        .byte $70,$71,$72,$73,$74,$75,$76,$77,$78,$79,$7A,$7B,$7C,$7D,$7E,$7F
-shr_hi_0:
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-shr_lo_1:
-        .byte $00,$02,$04,$06,$08,$0A,$0C,$0E,$10,$12,$14,$16,$18,$1A,$1C,$1E
-        .byte $20,$22,$24,$26,$28,$2A,$2C,$2E,$30,$32,$34,$36,$38,$3A,$3C,$3E
-        .byte $40,$42,$44,$46,$48,$4A,$4C,$4E,$50,$52,$54,$56,$58,$5A,$5C,$5E
-        .byte $60,$62,$64,$66,$68,$6A,$6C,$6E,$70,$72,$74,$76,$78,$7A,$7C,$7E
-        .byte $00,$02,$04,$06,$08,$0A,$0C,$0E,$10,$12,$14,$16,$18,$1A,$1C,$1E
-        .byte $20,$22,$24,$26,$28,$2A,$2C,$2E,$30,$32,$34,$36,$38,$3A,$3C,$3E
-        .byte $40,$42,$44,$46,$48,$4A,$4C,$4E,$50,$52,$54,$56,$58,$5A,$5C,$5E
-        .byte $60,$62,$64,$66,$68,$6A,$6C,$6E,$70,$72,$74,$76,$78,$7A,$7C,$7E
-shr_hi_1:
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01
-        .byte $01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01
-        .byte $01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01
-        .byte $01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01
-shr_lo_2:
-        .byte $00,$04,$08,$0C,$10,$14,$18,$1C,$20,$24,$28,$2C,$30,$34,$38,$3C
-        .byte $40,$44,$48,$4C,$50,$54,$58,$5C,$60,$64,$68,$6C,$70,$74,$78,$7C
-        .byte $00,$04,$08,$0C,$10,$14,$18,$1C,$20,$24,$28,$2C,$30,$34,$38,$3C
-        .byte $40,$44,$48,$4C,$50,$54,$58,$5C,$60,$64,$68,$6C,$70,$74,$78,$7C
-        .byte $00,$04,$08,$0C,$10,$14,$18,$1C,$20,$24,$28,$2C,$30,$34,$38,$3C
-        .byte $40,$44,$48,$4C,$50,$54,$58,$5C,$60,$64,$68,$6C,$70,$74,$78,$7C
-        .byte $00,$04,$08,$0C,$10,$14,$18,$1C,$20,$24,$28,$2C,$30,$34,$38,$3C
-        .byte $40,$44,$48,$4C,$50,$54,$58,$5C,$60,$64,$68,$6C,$70,$74,$78,$7C
-shr_hi_2:
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01
-        .byte $01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01
-        .byte $02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02
-        .byte $02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02
-        .byte $03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03
-        .byte $03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03
-shr_lo_3:
-        .byte $00,$08,$10,$18,$20,$28,$30,$38,$40,$48,$50,$58,$60,$68,$70,$78
-        .byte $00,$08,$10,$18,$20,$28,$30,$38,$40,$48,$50,$58,$60,$68,$70,$78
-        .byte $00,$08,$10,$18,$20,$28,$30,$38,$40,$48,$50,$58,$60,$68,$70,$78
-        .byte $00,$08,$10,$18,$20,$28,$30,$38,$40,$48,$50,$58,$60,$68,$70,$78
-        .byte $00,$08,$10,$18,$20,$28,$30,$38,$40,$48,$50,$58,$60,$68,$70,$78
-        .byte $00,$08,$10,$18,$20,$28,$30,$38,$40,$48,$50,$58,$60,$68,$70,$78
-        .byte $00,$08,$10,$18,$20,$28,$30,$38,$40,$48,$50,$58,$60,$68,$70,$78
-        .byte $00,$08,$10,$18,$20,$28,$30,$38,$40,$48,$50,$58,$60,$68,$70,$78
-shr_hi_3:
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-        .byte $01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01,$01
-        .byte $02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02,$02
-        .byte $03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03,$03
-        .byte $04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04
-        .byte $05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05
-        .byte $06,$06,$06,$06,$06,$06,$06,$06,$06,$06,$06,$06,$06,$06,$06,$06
-        .byte $07,$07,$07,$07,$07,$07,$07,$07,$07,$07,$07,$07,$07,$07,$07,$07
-shr_lo_4:
-        .byte $00,$10,$20,$30,$40,$50,$60,$70,$00,$10,$20,$30,$40,$50,$60,$70
-        .byte $00,$10,$20,$30,$40,$50,$60,$70,$00,$10,$20,$30,$40,$50,$60,$70
-        .byte $00,$10,$20,$30,$40,$50,$60,$70,$00,$10,$20,$30,$40,$50,$60,$70
-        .byte $00,$10,$20,$30,$40,$50,$60,$70,$00,$10,$20,$30,$40,$50,$60,$70
-        .byte $00,$10,$20,$30,$40,$50,$60,$70,$00,$10,$20,$30,$40,$50,$60,$70
-        .byte $00,$10,$20,$30,$40,$50,$60,$70,$00,$10,$20,$30,$40,$50,$60,$70
-        .byte $00,$10,$20,$30,$40,$50,$60,$70,$00,$10,$20,$30,$40,$50,$60,$70
-        .byte $00,$10,$20,$30,$40,$50,$60,$70,$00,$10,$20,$30,$40,$50,$60,$70
-shr_hi_4:
-        .byte $00,$00,$00,$00,$00,$00,$00,$00,$01,$01,$01,$01,$01,$01,$01,$01
-        .byte $02,$02,$02,$02,$02,$02,$02,$02,$03,$03,$03,$03,$03,$03,$03,$03
-        .byte $04,$04,$04,$04,$04,$04,$04,$04,$05,$05,$05,$05,$05,$05,$05,$05
-        .byte $06,$06,$06,$06,$06,$06,$06,$06,$07,$07,$07,$07,$07,$07,$07,$07
-        .byte $08,$08,$08,$08,$08,$08,$08,$08,$09,$09,$09,$09,$09,$09,$09,$09
-        .byte $0A,$0A,$0A,$0A,$0A,$0A,$0A,$0A,$0B,$0B,$0B,$0B,$0B,$0B,$0B,$0B
-        .byte $0C,$0C,$0C,$0C,$0C,$0C,$0C,$0C,$0D,$0D,$0D,$0D,$0D,$0D,$0D,$0D
-        .byte $0E,$0E,$0E,$0E,$0E,$0E,$0E,$0E,$0F,$0F,$0F,$0F,$0F,$0F,$0F,$0F
-shr_lo_5:
-        .byte $00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60
-        .byte $00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60
-        .byte $00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60
-        .byte $00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60
-        .byte $00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60
-        .byte $00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60
-        .byte $00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60
-        .byte $00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60,$00,$20,$40,$60
-shr_hi_5:
-        .byte $00,$00,$00,$00,$01,$01,$01,$01,$02,$02,$02,$02,$03,$03,$03,$03
-        .byte $04,$04,$04,$04,$05,$05,$05,$05,$06,$06,$06,$06,$07,$07,$07,$07
-        .byte $08,$08,$08,$08,$09,$09,$09,$09,$0A,$0A,$0A,$0A,$0B,$0B,$0B,$0B
-        .byte $0C,$0C,$0C,$0C,$0D,$0D,$0D,$0D,$0E,$0E,$0E,$0E,$0F,$0F,$0F,$0F
-        .byte $10,$10,$10,$10,$11,$11,$11,$11,$12,$12,$12,$12,$13,$13,$13,$13
-        .byte $14,$14,$14,$14,$15,$15,$15,$15,$16,$16,$16,$16,$17,$17,$17,$17
-        .byte $18,$18,$18,$18,$19,$19,$19,$19,$1A,$1A,$1A,$1A,$1B,$1B,$1B,$1B
-        .byte $1C,$1C,$1C,$1C,$1D,$1D,$1D,$1D,$1E,$1E,$1E,$1E,$1F,$1F,$1F,$1F
-shr_lo_6:
-        .byte $00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40
-        .byte $00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40
-        .byte $00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40
-        .byte $00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40
-        .byte $00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40
-        .byte $00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40
-        .byte $00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40
-        .byte $00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40,$00,$40
-shr_hi_6:
-        .byte $00,$00,$01,$01,$02,$02,$03,$03,$04,$04,$05,$05,$06,$06,$07,$07
-        .byte $08,$08,$09,$09,$0A,$0A,$0B,$0B,$0C,$0C,$0D,$0D,$0E,$0E,$0F,$0F
-        .byte $10,$10,$11,$11,$12,$12,$13,$13,$14,$14,$15,$15,$16,$16,$17,$17
-        .byte $18,$18,$19,$19,$1A,$1A,$1B,$1B,$1C,$1C,$1D,$1D,$1E,$1E,$1F,$1F
-        .byte $20,$20,$21,$21,$22,$22,$23,$23,$24,$24,$25,$25,$26,$26,$27,$27
-        .byte $28,$28,$29,$29,$2A,$2A,$2B,$2B,$2C,$2C,$2D,$2D,$2E,$2E,$2F,$2F
-        .byte $30,$30,$31,$31,$32,$32,$33,$33,$34,$34,$35,$35,$36,$36,$37,$37
-        .byte $38,$38,$39,$39,$3A,$3A,$3B,$3B,$3C,$3C,$3D,$3D,$3E,$3E,$3F,$3F
+        .byte $52,$52,$4E,$4E,$4A,$4A,$46,$46,$42,$42,$3E,$3E,$3A,$3A,$36,$36,$32,$32
+shr_lo_0 = $F800
+shr_hi_0 = $F880
+shr_lo_1 = $F900
+shr_hi_1 = $F980
+shr_lo_2 = $FA00
+shr_hi_2 = $FA80
+shr_lo_3 = $FB00
+shr_hi_3 = $FB80
+shr_lo_4 = $FC00
+shr_hi_4 = $FC80
+shr_lo_5 = $FD00
+shr_hi_5 = $FD80
+shr_lo_6 = $FE00
+shr_hi_6 = $FE80
 shr_lo_ptr_lo: .byte <shr_lo_0,<shr_lo_1,<shr_lo_2,<shr_lo_3,<shr_lo_4,<shr_lo_5,<shr_lo_6
 shr_lo_ptr_hi: .byte >shr_lo_0,>shr_lo_1,>shr_lo_2,>shr_lo_3,>shr_lo_4,>shr_lo_5,>shr_lo_6
 shr_hi_ptr_lo: .byte <shr_hi_0,<shr_hi_1,<shr_hi_2,<shr_hi_3,<shr_hi_4,<shr_hi_5,<shr_hi_6
@@ -6262,12 +7777,12 @@ anna_d03:
         .byte $00,$00,$00,$00,$15,$08,$20,$55,$28,$20,$55,$2A,$28,$7D,$2A,$28,$7D,$2D,$28,$2D,$23,$28,$5F,$03
         .byte $28,$77,$0E,$28,$5F,$0F,$28,$7F,$07,$68,$7F,$07,$60,$7F,$03,$00,$7F,$01,$00,$7E,$00,$00,$18,$00
         .byte $00,$16,$00,$00,$17,$00,$00,$17,$00,$00,$17,$00,$00,$17,$00,$00,$1F,$00,$00,$5D,$00,$00,$5F,$00
-        .byte $20,$55,$00,$00,$3F,$00,$00,$7E,$00,$00,$7F,$00,$00,$3F,$00,$20,$0C,$00,$20,$14,$00,$00,$54,$00
+        .byte $20,$55,$00,$00,$3E,$00,$20,$37,$00,$60,$37,$00,$60,$31,$00,$20,$18,$00,$00,$14,$00,$00,$54,$00
 anna_m03:
         .byte $00,$00,$00,$00,$3F,$08,$60,$7F,$3C,$60,$7F,$3F,$78,$7F,$3F,$78,$7F,$3F,$78,$7F,$37,$78,$7F,$03
         .byte $78,$7F,$0F,$78,$7F,$0F,$78,$7F,$07,$78,$7F,$07,$60,$7F,$03,$00,$7F,$01,$00,$7E,$00,$00,$18,$00
         .byte $00,$1E,$00,$00,$1F,$00,$00,$1F,$00,$00,$1F,$00,$00,$1F,$00,$00,$1F,$00,$00,$7F,$00,$00,$7F,$00
-        .byte $60,$7F,$00,$00,$3F,$00,$00,$7E,$00,$00,$7F,$00,$00,$3F,$00,$60,$0C,$00,$60,$1C,$00,$00,$7C,$00
+        .byte $60,$7F,$00,$00,$3E,$00,$20,$37,$00,$60,$37,$00,$60,$31,$00,$20,$18,$00,$00,$1C,$00,$00,$7C,$00
 anna_d04:
         .byte $00,$00,$00,$00,$15,$08,$20,$55,$28,$20,$55,$2A,$28,$7D,$2A,$28,$7D,$2D,$28,$2D,$23,$28,$5F,$03
         .byte $28,$77,$0E,$28,$5F,$0F,$28,$7F,$07,$68,$7F,$07,$60,$7F,$03,$00,$7F,$01,$00,$7E,$00,$00,$18,$00
@@ -6289,79 +7804,129 @@ anna_m05:
         .byte $00,$7C,$1C,$00,$7C,$1D,$00,$7F,$1F,$00,$7F,$0F,$00,$7F,$07,$00,$7F,$00,$00,$7F,$07,$00,$7F,$0F
         .byte $00,$7F,$1F,$00,$7F,$3F,$00,$7F,$3D,$00,$7C,$3C,$00,$04,$30,$00,$00,$20,$00,$00,$00,$00,$00,$00
 anna_d06:
-        .byte $00,$00,$00,$02,$55,$02,$0A,$55,$02,$2A,$55,$02,$6A,$57,$02,$6A,$5F,$02,$2A,$5D,$0A,$7A,$5E,$0A
-        .byte $58,$7B,$0A,$38,$7D,$0A,$78,$7F,$0A,$78,$7F,$02,$70,$7F,$02,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$34,$00,$00,$75,$00,$40,$75,$01,$60,$55,$03,$70,$15,$07,$30,$15,$06,$30,$55,$06,$00,$55,$00
-        .byte $20,$55,$00,$40,$3B,$00,$60,$3F,$00,$60,$79,$00,$68,$71,$00,$68,$41,$00,$28,$40,$00,$20,$40,$00
+        .byte $00,$00,$00,$00,$15,$08,$20,$55,$28,$20,$55,$2A,$28,$7D,$2A,$28,$7D,$2D,$28,$2D,$23,$28,$5F,$03
+        .byte $28,$77,$0E,$28,$5F,$0F,$28,$7F,$07,$68,$7F,$07,$60,$7F,$03,$00,$7F,$01,$00,$7E,$00,$00,$18,$00
+        .byte $00,$5C,$01,$00,$5E,$02,$00,$5E,$02,$00,$57,$02,$00,$57,$02,$00,$57,$02,$00,$57,$0A,$00,$57,$0A
+        .byte $00,$55,$0A,$00,$78,$00,$00,$78,$00,$00,$78,$00,$00,$78,$00,$00,$54,$02,$00,$54,$02,$00,$54,$02
 anna_m06:
-        .byte $00,$00,$00,$06,$7F,$02,$4E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7A,$7F,$0F,$7A,$7F,$0F
-        .byte $78,$7F,$0F,$78,$7F,$0F,$78,$7F,$0F,$78,$7F,$03,$70,$7F,$03,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$3C,$00,$00,$7F,$00,$40,$7F,$01,$60,$5F,$03,$70,$1F,$07,$30,$3F,$06,$70,$7F,$06,$00,$7F,$00
-        .byte $60,$7F,$00,$40,$3B,$00,$60,$3F,$00,$60,$79,$00,$68,$71,$00,$78,$41,$00,$78,$60,$00,$60,$60,$00
+        .byte $00,$00,$00,$00,$3F,$08,$60,$7F,$3C,$60,$7F,$3F,$78,$7F,$3F,$78,$7F,$3F,$78,$7F,$37,$78,$7F,$03
+        .byte $78,$7F,$0F,$78,$7F,$0F,$78,$7F,$07,$78,$7F,$07,$60,$7F,$03,$00,$7F,$01,$00,$7E,$00,$00,$18,$00
+        .byte $00,$7C,$01,$00,$7E,$03,$00,$7E,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$0F,$00,$7F,$0F
+        .byte $40,$7F,$0F,$00,$78,$00,$00,$78,$00,$00,$78,$00,$00,$78,$00,$00,$7E,$03,$00,$7E,$03,$00,$7E,$03
 anna_d07:
-        .byte $00,$00,$00,$02,$55,$02,$0A,$55,$02,$2A,$55,$02,$6A,$57,$02,$6A,$5F,$02,$2A,$5D,$0A,$7A,$5E,$0A
-        .byte $58,$7B,$0A,$38,$7D,$0A,$78,$7F,$0A,$78,$7F,$02,$70,$7F,$02,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$1C,$00,$00,$1D,$00,$00,$3D,$00,$00,$35,$00,$00,$35,$00,$40,$35,$00,$00,$75,$00,$00,$75,$00
-        .byte $20,$55,$00,$00,$1F,$00,$00,$3B,$00,$00,$7B,$02,$00,$63,$02,$00,$06,$02,$00,$05,$02,$20,$05,$00
+        .byte $00,$00,$00,$08,$54,$00,$0A,$55,$02,$2A,$55,$02,$2A,$5F,$0A,$5A,$5F,$0A,$62,$5A,$0A,$60,$7D,$0A
+        .byte $38,$77,$0A,$78,$7D,$0A,$70,$7F,$0A,$70,$7F,$0B,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$74,$00,$00,$74,$01,$00,$55,$03,$40,$15,$07,$60,$15,$0E,$60,$54,$0C,$60,$55,$0C,$00,$55,$00
+        .byte $00,$55,$02,$00,$77,$00,$40,$7F,$00,$40,$73,$01,$40,$63,$03,$20,$03,$02,$20,$41,$02,$00,$41,$00
 anna_m07:
-        .byte $00,$00,$00,$06,$7F,$02,$4E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7A,$7F,$0F,$7A,$7F,$0F
-        .byte $78,$7F,$0F,$78,$7F,$0F,$78,$7F,$0F,$78,$7F,$03,$70,$7F,$03,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$1C,$00,$00,$1F,$00,$00,$3F,$00,$00,$3F,$00,$00,$3F,$00,$40,$3F,$00,$00,$7F,$00,$00,$7F,$00
-        .byte $60,$7F,$00,$00,$1F,$00,$00,$3B,$00,$00,$7B,$03,$00,$63,$03,$00,$06,$03,$00,$0F,$02,$60,$07,$00
+        .byte $00,$00,$00,$08,$7E,$00,$1E,$7F,$03,$7E,$7F,$03,$7E,$7F,$0F,$7E,$7F,$0F,$76,$7F,$0F,$60,$7F,$0F
+        .byte $78,$7F,$0F,$78,$7F,$0F,$70,$7F,$0F,$70,$7F,$0F,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$7C,$00,$00,$7C,$01,$00,$7F,$03,$40,$3F,$07,$60,$3F,$0E,$60,$7E,$0C,$60,$7F,$0D,$00,$7F,$00
+        .byte $00,$7F,$03,$00,$77,$00,$40,$7F,$00,$40,$73,$01,$40,$63,$03,$60,$03,$03,$60,$41,$03,$00,$41,$00
 anna_d08:
-        .byte $00,$00,$00,$02,$55,$02,$0A,$55,$02,$2A,$55,$02,$6A,$57,$02,$6A,$5F,$02,$2A,$5D,$0A,$7A,$5E,$0A
-        .byte $58,$7B,$0A,$38,$7D,$0A,$78,$7F,$0A,$78,$7F,$02,$70,$7F,$02,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$1C,$00,$00,$1D,$00,$00,$35,$00,$00,$3D,$00,$00,$3D,$00,$00,$1D,$00,$00,$5D,$00,$00,$5D,$00
-        .byte $20,$55,$00,$00,$3F,$00,$40,$1F,$00,$40,$5F,$00,$00,$7F,$00,$00,$4C,$00,$00,$44,$00,$00,$05,$00
+        .byte $00,$00,$00,$08,$54,$00,$0A,$55,$02,$2A,$55,$02,$2A,$5F,$0A,$5A,$5F,$0A,$62,$5A,$0A,$60,$7D,$0A
+        .byte $38,$77,$0A,$78,$7D,$0A,$70,$7F,$0A,$70,$7F,$0B,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$34,$00,$00,$74,$00,$00,$74,$00,$00,$74,$00,$00,$74,$00,$00,$75,$00,$00,$75,$00,$00,$75,$01
+        .byte $00,$55,$02,$00,$3E,$00,$00,$76,$02,$00,$76,$03,$00,$46,$03,$00,$0C,$02,$00,$14,$00,$00,$15,$00
 anna_m08:
-        .byte $00,$00,$00,$06,$7F,$02,$4E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7A,$7F,$0F,$7A,$7F,$0F
-        .byte $78,$7F,$0F,$78,$7F,$0F,$78,$7F,$0F,$78,$7F,$03,$70,$7F,$03,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$1C,$00,$00,$1F,$00,$00,$3F,$00,$00,$3F,$00,$00,$3F,$00,$00,$1F,$00,$00,$7F,$00,$00,$7F,$00
-        .byte $60,$7F,$00,$00,$3F,$00,$40,$1F,$00,$40,$7F,$00,$00,$7F,$00,$00,$4C,$00,$00,$4C,$00,$00,$07,$00
+        .byte $00,$00,$00,$08,$7E,$00,$1E,$7F,$03,$7E,$7F,$03,$7E,$7F,$0F,$7E,$7F,$0F,$76,$7F,$0F,$60,$7F,$0F
+        .byte $78,$7F,$0F,$78,$7F,$0F,$70,$7F,$0F,$70,$7F,$0F,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$3C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7F,$00,$00,$7F,$00,$00,$7F,$01
+        .byte $00,$7F,$03,$00,$3E,$00,$00,$76,$02,$00,$76,$03,$00,$46,$03,$00,$0C,$02,$00,$1C,$00,$00,$1F,$00
 anna_d09:
-        .byte $00,$00,$00,$02,$55,$02,$0A,$55,$02,$2A,$55,$02,$6A,$57,$02,$6A,$5F,$02,$2A,$5D,$0A,$7A,$5E,$0A
-        .byte $58,$7B,$0A,$38,$7D,$0A,$78,$7F,$0A,$78,$7F,$02,$70,$7F,$02,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$1C,$00,$00,$1D,$00,$00,$35,$00,$00,$3D,$00,$00,$3D,$00,$00,$1D,$00,$00,$5D,$00,$00,$5D,$00
-        .byte $20,$55,$00,$00,$3F,$00,$40,$1F,$00,$40,$5F,$00,$00,$7F,$00,$00,$4C,$00,$00,$44,$00,$00,$05,$00
+        .byte $00,$00,$00,$08,$54,$00,$0A,$55,$02,$2A,$55,$02,$2A,$5F,$0A,$5A,$5F,$0A,$62,$5A,$0A,$60,$7D,$0A
+        .byte $38,$77,$0A,$78,$7D,$0A,$70,$7F,$0A,$70,$7F,$0B,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$34,$00,$00,$74,$00,$00,$74,$00,$00,$74,$00,$00,$74,$00,$00,$7C,$00,$00,$5D,$00,$00,$7D,$00
+        .byte $00,$55,$02,$00,$7E,$00,$00,$3F,$00,$00,$7F,$00,$00,$7E,$00,$00,$18,$02,$00,$14,$02,$00,$15,$00
 anna_m09:
-        .byte $00,$00,$00,$06,$7F,$02,$4E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7A,$7F,$0F,$7A,$7F,$0F
-        .byte $78,$7F,$0F,$78,$7F,$0F,$78,$7F,$0F,$78,$7F,$03,$70,$7F,$03,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$1C,$00,$00,$1F,$00,$00,$3F,$00,$00,$3F,$00,$00,$3F,$00,$00,$1F,$00,$00,$7F,$00,$00,$7F,$00
-        .byte $60,$7F,$00,$00,$3F,$00,$40,$1F,$00,$40,$7F,$00,$00,$7F,$00,$00,$4C,$00,$00,$4C,$00,$00,$07,$00
+        .byte $00,$00,$00,$08,$7E,$00,$1E,$7F,$03,$7E,$7F,$03,$7E,$7F,$0F,$7E,$7F,$0F,$76,$7F,$0F,$60,$7F,$0F
+        .byte $78,$7F,$0F,$78,$7F,$0F,$70,$7F,$0F,$70,$7F,$0F,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$3C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7F,$00,$00,$7F,$00
+        .byte $00,$7F,$03,$00,$7E,$00,$00,$3F,$00,$00,$7F,$00,$00,$7E,$00,$00,$18,$03,$00,$1C,$03,$00,$1F,$00
 anna_d10:
-        .byte $00,$00,$00,$02,$55,$02,$0A,$55,$02,$2A,$55,$02,$6A,$57,$02,$6A,$5F,$02,$2A,$5D,$0A,$7A,$5E,$0A
-        .byte $58,$7B,$0A,$38,$7D,$0A,$78,$7F,$0A,$78,$7F,$02,$70,$7F,$02,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$1D,$00,$0C,$3D,$00,$3C,$75,$00,$3C,$75,$00,$20,$7D,$00,$28,$3D,$00,$30,$55,$00,$3A,$15,$02
-        .byte $7E,$75,$02,$3E,$7E,$02,$1A,$7C,$02,$0A,$40,$02,$02,$00,$02,$02,$00,$02,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$08,$54,$00,$0A,$55,$02,$2A,$55,$02,$2A,$5F,$0A,$5A,$5F,$0A,$62,$5A,$0A,$60,$7D,$0A
+        .byte $38,$77,$0A,$78,$7D,$0A,$70,$7F,$0A,$70,$7F,$0B,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$34,$00,$00,$74,$00,$00,$74,$00,$00,$74,$00,$00,$74,$00,$00,$7C,$00,$00,$5D,$00,$00,$7D,$00
+        .byte $00,$55,$02,$00,$3E,$00,$00,$76,$02,$00,$76,$03,$00,$46,$03,$00,$0C,$02,$00,$14,$00,$00,$15,$00
 anna_m10:
-        .byte $00,$00,$00,$06,$7F,$02,$4E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7A,$7F,$0F,$7A,$7F,$0F
-        .byte $78,$7F,$0F,$78,$7F,$0F,$78,$7F,$0F,$78,$7F,$03,$70,$7F,$03,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $00,$1F,$00,$4C,$3F,$00,$7C,$7F,$00,$7C,$7F,$00,$60,$7F,$00,$78,$3F,$00,$70,$7F,$00,$7A,$3F,$03
-        .byte $7E,$7F,$03,$3E,$7E,$03,$1E,$7C,$03,$0E,$40,$03,$06,$00,$03,$06,$00,$02,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$08,$7E,$00,$1E,$7F,$03,$7E,$7F,$03,$7E,$7F,$0F,$7E,$7F,$0F,$76,$7F,$0F,$60,$7F,$0F
+        .byte $78,$7F,$0F,$78,$7F,$0F,$70,$7F,$0F,$70,$7F,$0F,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$3C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7C,$00,$00,$7F,$00,$00,$7F,$00
+        .byte $00,$7F,$03,$00,$3E,$00,$00,$76,$02,$00,$76,$03,$00,$46,$03,$00,$0C,$02,$00,$1C,$00,$00,$1F,$00
 anna_d11:
-        .byte $00,$00,$00,$02,$55,$02,$0A,$55,$02,$2A,$55,$02,$6A,$57,$02,$6A,$5F,$02,$2A,$5D,$0A,$7A,$5E,$0A
-        .byte $58,$7B,$0A,$38,$7D,$0A,$78,$7F,$0A,$78,$7F,$02,$70,$7F,$02,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $4E,$05,$00,$6E,$17,$00,$7E,$17,$00,$7C,$15,$00,$78,$55,$00,$20,$55,$00,$38,$55,$00,$7C,$55,$00
-        .byte $7E,$55,$00,$7E,$15,$00,$6E,$15,$00,$4E,$17,$00,$02,$10,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$08,$54,$00,$0A,$55,$02,$2A,$55,$02,$2A,$5F,$0A,$5A,$5F,$0A,$62,$5A,$0A,$60,$7D,$0A
+        .byte $38,$77,$0A,$78,$7D,$0A,$70,$7F,$0A,$70,$7F,$0B,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$34,$00,$18,$75,$00,$38,$75,$01,$38,$55,$01,$00,$75,$01,$20,$75,$00,$22,$55,$00,$72,$55,$02
+        .byte $7A,$75,$02,$7A,$7C,$02,$3A,$78,$02,$1A,$00,$02,$08,$00,$02,$08,$00,$00,$00,$00,$00,$00,$00,$00
 anna_m11:
-        .byte $00,$00,$00,$06,$7F,$02,$4E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7E,$7F,$03,$7A,$7F,$0F,$7A,$7F,$0F
-        .byte $78,$7F,$0F,$78,$7F,$0F,$78,$7F,$0F,$78,$7F,$03,$70,$7F,$03,$60,$3F,$00,$40,$1F,$00,$00,$06,$00
-        .byte $4E,$07,$00,$6E,$1F,$00,$7E,$1F,$00,$7C,$1F,$00,$78,$7F,$00,$60,$7F,$00,$78,$7F,$00,$7C,$7F,$00
-        .byte $7E,$7F,$00,$7E,$1F,$00,$6E,$1F,$00,$4E,$1F,$00,$02,$18,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$08,$7E,$00,$1E,$7F,$03,$7E,$7F,$03,$7E,$7F,$0F,$7E,$7F,$0F,$76,$7F,$0F,$60,$7F,$0F
+        .byte $78,$7F,$0F,$78,$7F,$0F,$70,$7F,$0F,$70,$7F,$0F,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $00,$3C,$00,$18,$7F,$00,$78,$7F,$01,$78,$7F,$01,$00,$7F,$01,$60,$7F,$00,$62,$7F,$00,$76,$7F,$02
+        .byte $7E,$7F,$03,$7E,$7C,$03,$3E,$78,$03,$1E,$00,$03,$08,$00,$02,$08,$00,$00,$00,$00,$00,$00,$00,$00
 anna_d12:
-        .byte $00,$00,$00,$00,$41,$02,$20,$55,$00,$20,$55,$0A,$20,$59,$0A,$20,$6C,$0C,$20,$74,$08,$00,$6C,$0A
-        .byte $00,$7F,$0B,$00,$7B,$0B,$00,$7B,$0F,$40,$7B,$0F,$40,$7B,$0B,$00,$7B,$01,$00,$7E,$00,$00,$18,$00
-        .byte $00,$16,$00,$00,$57,$0C,$40,$57,$0E,$40,$55,$0E,$40,$57,$00,$00,$57,$02,$00,$55,$22,$20,$55,$27
-        .byte $20,$57,$2F,$20,$1F,$2F,$20,$0F,$2E,$20,$00,$2C,$20,$00,$08,$00,$00,$08,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$08,$54,$00,$0A,$55,$02,$2A,$55,$02,$2A,$5F,$0A,$5A,$5F,$0A,$62,$5A,$0A,$60,$7D,$0A
+        .byte $38,$77,$0A,$78,$7D,$0A,$70,$7F,$0A,$70,$7F,$0B,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $1C,$17,$00,$5C,$17,$00,$7C,$57,$00,$78,$57,$00,$70,$55,$00,$00,$55,$00,$30,$55,$00,$78,$55,$00
+        .byte $7C,$55,$00,$7E,$57,$00,$5E,$57,$00,$1A,$17,$00,$02,$10,$00,$02,$00,$00,$00,$00,$00,$00,$00,$00
 anna_m12:
-        .byte $00,$00,$00,$00,$43,$03,$60,$7D,$00,$60,$7F,$0E,$60,$79,$0F,$60,$7E,$0D,$20,$7C,$0D,$00,$7C,$0F
-        .byte $00,$7F,$0F,$00,$7F,$0F,$00,$7F,$0F,$40,$7F,$0F,$40,$7F,$0F,$00,$7F,$01,$00,$7E,$00,$00,$18,$00
-        .byte $00,$1E,$00,$00,$7F,$0C,$40,$7F,$0F,$40,$7F,$0F,$40,$7F,$00,$00,$7F,$03,$00,$7F,$23,$20,$7F,$37
-        .byte $60,$7F,$3F,$60,$1F,$3F,$60,$0F,$3E,$60,$00,$3C,$20,$00,$08,$00,$00,$08,$00,$00,$00,$00,$00,$00
-anna_data_lo: .byte <anna_d00,<anna_d01,<anna_d02,<anna_d03,<anna_d04,<anna_d05,<anna_d06,<anna_d07,<anna_d08,<anna_d09,<anna_d10,<anna_d11,<anna_d12
-anna_data_hi: .byte >anna_d00,>anna_d01,>anna_d02,>anna_d03,>anna_d04,>anna_d05,>anna_d06,>anna_d07,>anna_d08,>anna_d09,>anna_d10,>anna_d11,>anna_d12
-anna_msk_lo:  .byte <anna_m00,<anna_m01,<anna_m02,<anna_m03,<anna_m04,<anna_m05,<anna_m06,<anna_m07,<anna_m08,<anna_m09,<anna_m10,<anna_m11,<anna_m12
-anna_msk_hi:  .byte >anna_m00,>anna_m01,>anna_m02,>anna_m03,>anna_m04,>anna_m05,>anna_m06,>anna_m07,>anna_m08,>anna_m09,>anna_m10,>anna_m11,>anna_m12
+        .byte $00,$00,$00,$08,$7E,$00,$1E,$7F,$03,$7E,$7F,$03,$7E,$7F,$0F,$7E,$7F,$0F,$76,$7F,$0F,$60,$7F,$0F
+        .byte $78,$7F,$0F,$78,$7F,$0F,$70,$7F,$0F,$70,$7F,$0F,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $1C,$1F,$00,$5C,$1F,$00,$7C,$7F,$00,$78,$7F,$00,$70,$7F,$00,$00,$7F,$00,$70,$7F,$00,$78,$7F,$00
+        .byte $7C,$7F,$00,$7E,$7F,$00,$5E,$7F,$00,$1E,$1F,$00,$06,$10,$00,$02,$00,$00,$00,$00,$00,$00,$00,$00
+anna_d13:
+        .byte $00,$00,$00,$08,$54,$00,$0A,$55,$02,$2A,$55,$02,$2A,$5F,$0A,$5A,$5F,$0A,$62,$5A,$0A,$60,$7D,$0A
+        .byte $38,$77,$0A,$78,$7D,$0A,$70,$7F,$0A,$70,$7F,$0B,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $40,$1D,$00,$20,$3D,$00,$20,$3D,$00,$20,$75,$00,$20,$75,$00,$20,$75,$00,$28,$75,$00,$28,$75,$00
+        .byte $28,$55,$00,$00,$0F,$00,$00,$0F,$00,$00,$0F,$00,$00,$0F,$00,$20,$15,$00,$20,$15,$00,$20,$15,$00
+anna_m13:
+        .byte $00,$00,$00,$08,$7E,$00,$1E,$7F,$03,$7E,$7F,$03,$7E,$7F,$0F,$7E,$7F,$0F,$76,$7F,$0F,$60,$7F,$0F
+        .byte $78,$7F,$0F,$78,$7F,$0F,$70,$7F,$0F,$70,$7F,$0F,$60,$7F,$03,$40,$7F,$00,$00,$3F,$00,$00,$0C,$00
+        .byte $40,$1F,$00,$60,$3F,$00,$60,$3F,$00,$60,$7F,$00,$60,$7F,$00,$60,$7F,$00,$78,$7F,$00,$78,$7F,$00
+        .byte $78,$7F,$01,$00,$0F,$00,$00,$0F,$00,$00,$0F,$00,$00,$0F,$00,$60,$3F,$00,$60,$3F,$00,$60,$3F,$00
+anna_d14:
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$40,$03,$28,$44,$07,$6B,$64,$6F,$2A,$65,$6F,$3A,$75,$7F,$6A,$77,$7F,$7A,$75,$7F,$6E,$75,$7F
+        .byte $7E,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$01,$00,$7E,$00,$00,$3C,$00,$00,$18,$00,$00
+anna_m14:
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$40,$03,$3C,$46,$07,$7F,$6E,$6F,$7F,$6F,$6F,$7F,$7F,$7F,$7F,$7F,$7F,$7F,$77,$7F,$7F,$77,$7F
+        .byte $7F,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$01,$00,$7E,$00,$00,$3C,$00,$00,$18,$00,$00
+anna_d15:
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$70,$7B,$28,$74,$7F,$6B,$64,$7F,$2A,$65,$6F,$3A,$75,$7F,$6A,$77,$71,$7A,$75,$70,$6E,$35,$70
+        .byte $7E,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$01,$00,$7E,$00,$00,$3C,$00,$00,$18,$00,$00
+anna_m15:
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$70,$7B,$3C,$76,$7F,$7F,$6E,$7F,$7F,$6F,$6F,$7F,$7F,$7F,$7F,$7F,$71,$7F,$77,$70,$7F,$37,$70
+        .byte $7F,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$03,$00,$7F,$01,$00,$7E,$00,$00,$3C,$00,$00,$18,$00,$00
+anna_d16:
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $60,$03,$00,$60,$13,$28,$77,$53,$2B,$7F,$53,$6A,$7F,$57,$2E,$7F,$57,$3E,$7F,$57,$3A,$7F,$5F,$3F
+        .byte $00,$40,$7F,$00,$60,$7F,$00,$40,$7F,$00,$40,$7F,$00,$00,$7F,$00,$00,$7F,$00,$00,$3E,$00,$00,$08
+anna_m16:
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $60,$03,$00,$60,$33,$3C,$77,$73,$7F,$7F,$73,$7F,$7F,$77,$7F,$7F,$77,$7F,$7F,$57,$7F,$7F,$5F,$7F
+        .byte $00,$60,$7F,$00,$60,$7F,$00,$40,$7F,$00,$40,$7F,$00,$00,$7F,$00,$00,$7F,$00,$00,$3E,$00,$00,$08
+anna_d17:
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $7E,$0F,$00,$7E,$1F,$28,$7D,$53,$2B,$7D,$53,$6A,$7D,$57,$2E,$05,$57,$3E,$05,$56,$3A,$05,$5E,$3F
+        .byte $00,$40,$7F,$00,$60,$7F,$00,$40,$7F,$00,$40,$7F,$00,$00,$7F,$00,$00,$7F,$00,$00,$3E,$00,$00,$08
+anna_m17:
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $7E,$0F,$00,$7E,$3F,$3C,$7D,$73,$7F,$7D,$73,$7F,$7D,$77,$7F,$05,$77,$7F,$05,$56,$7F,$05,$5E,$7F
+        .byte $00,$60,$7F,$00,$60,$7F,$00,$40,$7F,$00,$40,$7F,$00,$00,$7F,$00,$00,$7F,$00,$00,$3E,$00,$00,$08
+anna_data_lo: .byte <anna_d00,<anna_d01,<anna_d02,<anna_d03,<anna_d04,<anna_d05,<anna_d06,<anna_d07,<anna_d08,<anna_d09,<anna_d10,<anna_d11,<anna_d12,<anna_d13,<anna_d14,<anna_d15,<anna_d16,<anna_d17
+anna_data_hi: .byte >anna_d00,>anna_d01,>anna_d02,>anna_d03,>anna_d04,>anna_d05,>anna_d06,>anna_d07,>anna_d08,>anna_d09,>anna_d10,>anna_d11,>anna_d12,>anna_d13,>anna_d14,>anna_d15,>anna_d16,>anna_d17
+anna_msk_lo:  .byte <anna_m00,<anna_m01,<anna_m02,<anna_m03,<anna_m04,<anna_m05,<anna_m06,<anna_m07,<anna_m08,<anna_m09,<anna_m10,<anna_m11,<anna_m12,<anna_m13,<anna_m14,<anna_m15,<anna_m16,<anna_m17
+anna_msk_hi:  .byte >anna_m00,>anna_m01,>anna_m02,>anna_m03,>anna_m04,>anna_m05,>anna_m06,>anna_m07,>anna_m08,>anna_m09,>anna_m10,>anna_m11,>anna_m12,>anna_m13,>anna_m14,>anna_m15,>anna_m16,>anna_m17
 gspr_d00:
         .byte $00,$00,$00,$00,$54,$02,$20,$55,$02,$2A,$55,$02,$2A,$55,$02,$2A,$55,$02,$20,$55,$02,$00,$54,$02
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
@@ -6393,17 +7958,17 @@ gspr_m04:
         .byte $00,$00,$00,$00,$00,$00,$40,$0F,$00,$70,$0F,$00,$70,$3F,$00,$7C,$3F,$00,$7C,$3F,$00,$7C,$3F,$00
         .byte $7C,$3F,$00,$7C,$3F,$00,$7C,$3F,$00,$70,$3F,$00,$70,$0F,$00,$40,$0F,$00,$00,$00,$00,$00,$00,$00
 gspr_d05:
-        .byte $00,$00,$00,$00,$00,$00,$00,$05,$00,$20,$14,$00,$28,$15,$00,$20,$14,$00,$08,$55,$00,$08,$15,$00
-        .byte $22,$55,$00,$08,$15,$00,$28,$55,$00,$28,$15,$00,$08,$45,$00,$00,$05,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$14,$00,$00,$55,$00,$20,$55,$02,$00,$55,$00,$20,$57,$02,$20,$57,$02
+        .byte $28,$55,$0A,$20,$55,$02,$20,$55,$02,$20,$55,$02,$20,$14,$02,$00,$14,$00,$00,$00,$00,$00,$00,$00
 gspr_m05:
-        .byte $00,$00,$00,$00,$00,$00,$00,$05,$00,$60,$14,$00,$78,$1F,$00,$60,$1E,$00,$58,$7F,$00,$58,$1F,$00
-        .byte $76,$5F,$00,$58,$1F,$00,$78,$5F,$00,$78,$1F,$00,$48,$67,$00,$00,$05,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$16,$00,$40,$57,$00,$60,$7F,$03,$40,$7F,$00,$70,$7F,$03,$60,$7F,$03
+        .byte $78,$7F,$0E,$60,$7F,$03,$70,$7F,$02,$60,$7F,$03,$20,$1E,$03,$00,$16,$00,$00,$00,$00,$00,$00,$00
 gspr_d06:
-        .byte $00,$00,$00,$00,$04,$00,$00,$01,$00,$60,$07,$00,$68,$15,$00,$38,$15,$00,$2C,$15,$00,$2C,$15,$00
-        .byte $2C,$15,$00,$28,$15,$00,$28,$15,$00,$28,$15,$00,$20,$05,$00,$60,$05,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$50,$00,$00,$04,$00,$00,$55,$00,$20,$55,$00,$20,$55,$02,$20,$55,$02,$20,$55,$02
+        .byte $20,$55,$02,$20,$55,$02,$20,$55,$00,$20,$55,$00,$00,$55,$00,$00,$15,$00,$00,$00,$00,$00,$00,$00
 gspr_m06:
-        .byte $00,$00,$00,$00,$04,$00,$00,$01,$00,$60,$07,$00,$78,$1F,$00,$78,$1F,$00,$7C,$1F,$00,$7C,$1F,$00
-        .byte $7C,$1F,$00,$78,$1F,$00,$78,$1F,$00,$78,$1F,$00,$60,$07,$00,$60,$07,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$78,$00,$00,$04,$00,$40,$75,$00,$60,$7F,$00,$30,$7F,$03,$70,$7F,$03,$70,$7F,$03
+        .byte $70,$7F,$03,$70,$7F,$03,$60,$7F,$00,$60,$7F,$00,$40,$7F,$00,$00,$1F,$00,$00,$00,$00,$00,$00,$00
 gspr_d07:
         .byte $66,$18,$03,$67,$3D,$0E,$63,$18,$06,$6C,$00,$00,$28,$31,$06,$2A,$31,$06,$6E,$31,$06,$33,$30,$06
         .byte $33,$30,$06,$2A,$31,$06,$2A,$31,$06,$02,$61,$00,$28,$00,$06,$00,$00,$00,$00,$00,$02,$00,$40,$02
@@ -6470,72 +8035,80 @@ gspr_d17:
 gspr_m17:
         .byte $00,$00,$00,$7E,$01,$00,$7E,$1F,$00,$7E,$7F,$00,$7E,$7F,$03,$7E,$7F,$00,$7E,$1F,$00,$7E,$01,$00
         .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
-game_spr_data_lo: .byte <gspr_d00,<gspr_d01,<gspr_d02,<gspr_d03,<gspr_d04,<gspr_d05,<gspr_d06,<gspr_d07,<gspr_d08,<gspr_d09,<gspr_d10,<gspr_d11,<gspr_d12,<gspr_d13,<gspr_d14,<gspr_d15,<gspr_d16,<gspr_d17
-game_spr_data_hi: .byte >gspr_d00,>gspr_d01,>gspr_d02,>gspr_d03,>gspr_d04,>gspr_d05,>gspr_d06,>gspr_d07,>gspr_d08,>gspr_d09,>gspr_d10,>gspr_d11,>gspr_d12,>gspr_d13,>gspr_d14,>gspr_d15,>gspr_d16,>gspr_d17
-game_spr_msk_lo:  .byte <gspr_m00,<gspr_m01,<gspr_m02,<gspr_m03,<gspr_m04,<gspr_m05,<gspr_m06,<gspr_m07,<gspr_m08,<gspr_m09,<gspr_m10,<gspr_m11,<gspr_m12,<gspr_m13,<gspr_m14,<gspr_m15,<gspr_m16,<gspr_m17
-game_spr_msk_hi:  .byte >gspr_m00,>gspr_m01,>gspr_m02,>gspr_m03,>gspr_m04,>gspr_m05,>gspr_m06,>gspr_m07,>gspr_m08,>gspr_m09,>gspr_m10,>gspr_m11,>gspr_m12,>gspr_m13,>gspr_m14,>gspr_m15,>gspr_m16,>gspr_m17
-game_spr_pallo:   .byte $00,$FF,$FF,$FF,$FF,$00,$F0,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$00,$FF,$FF,$00
-game_spr_palhi:   .byte $00,$FF,$FF,$FF,$FF,$00,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$00,$FF,$FF,$00
-game_spr_h:       .byte 8,16,16,16,16,16,16,16,16,16,16,16,16,16,3,16,16,8
-mus_9c:
-        .byte $FE,$0C,$FE,$06,$FE,$06,$FE,$0C,$FE,$06,$FE,$06,$C8,$0C,$A9,$06
-        .byte $A9,$06,$C8,$06,$C8,$06,$FE,$0C,$A9,$0C,$BD,$06,$BD,$06,$C8,$06
-        .byte $C8,$06,$E1,$06,$E1,$06,$FE,$18,$FE,$18,$FF,$FF
-mus_90:
-        .byte $FE,$0C,$FE,$04,$E1,$08,$FE,$08,$FE,$0C,$FE,$04,$C8,$08,$FE,$08
-        .byte $FE,$0C,$E1,$04,$B2,$08,$E1,$08,$A9,$18,$FF,$FF
-mus_93:
-        .byte $95,$14,$9E,$0F,$84,$14,$95,$14,$9E,$05,$9E,$14,$B2,$0F,$95,$14
-        .byte $9E,$14,$B2,$05,$B2,$0F,$BD,$05,$B2,$0F,$95,$05,$9E,$14,$C8,$0F
-        .byte $95,$42,$FF,$FF
-mus_96:
-        .byte $48,$0F,$48,$14,$3C,$05,$48,$14,$00,$05,$45,$14,$48,$0F,$48,$14
-        .byte $00,$14,$48,$14,$29,$5A,$FF,$FF
-mus_99:
-        .byte $45,$0F,$4D,$14,$35,$0F,$4D,$14,$2C,$08,$4D,$14,$40,$14,$48,$14
-        .byte $48,$0A,$48,$14,$39,$05,$48,$14,$35,$5A,$45,$14,$45,$14,$52,$18
-        .byte $45,$10,$00,$14,$40,$04,$52,$06,$40,$28,$3C,$20,$39,$0F,$3C,$0C
-        .byte $4D,$06,$FF,$FF
-mus_8e:
-        .byte $00,$0A,$FE,$0A,$00,$0A,$E1,$0A,$A9,$0F,$95,$05,$A9,$0A,$E1,$0A
-        .byte $00,$0A,$FE,$0A,$00,$0A,$E1,$0A,$A9,$28,$00,$0A,$FE,$0A,$00,$0A
-        .byte $C8,$0A,$95,$0F,$84,$05,$95,$0A,$C8,$0A,$00,$0A,$FE,$0A,$00,$0A
-        .byte $C8,$0A,$95,$28,$00,$0A,$FE,$0A,$00,$0A,$E1,$0A,$A9,$0F,$95,$05
-        .byte $A9,$0A,$E1,$0A,$00,$0A,$FE,$0A,$00,$0A,$E1,$0A,$A9,$28,$00,$0A
-        .byte $FE,$0A,$00,$0A,$C8,$0A,$95,$0F,$84,$05,$95,$0A,$C8,$0A,$00,$0A
-        .byte $FE,$0A,$00,$0A,$C8,$0A,$84,$0F,$95,$05,$C8,$0A,$FE,$0A,$FF,$FF
+gspr_d18:
+        .byte $00,$00,$00,$08,$14,$00,$2A,$05,$00,$2A,$5D,$00,$7A,$55,$00,$78,$77,$00,$2E,$57,$00,$7E,$57,$00
+        .byte $3C,$5F,$00,$3C,$5F,$00,$28,$7D,$00,$38,$7F,$00,$70,$5F,$00,$60,$0F,$00,$40,$07,$00,$00,$00,$00
+gspr_m18:
+        .byte $00,$00,$00,$18,$1C,$00,$6E,$07,$00,$7E,$7F,$00,$7E,$7F,$00,$78,$7F,$00,$7E,$7F,$00,$7E,$7F,$00
+        .byte $7C,$7F,$00,$7C,$7F,$00,$78,$7F,$00,$78,$7F,$00,$70,$7F,$00,$60,$0F,$00,$40,$07,$00,$00,$00,$00
+gspr_d19:
+        .byte $00,$00,$00,$08,$14,$00,$2A,$05,$00,$2A,$5D,$00,$7A,$55,$00,$78,$77,$00,$2E,$57,$00,$7E,$57,$00
+        .byte $7C,$5F,$00,$0C,$58,$00,$3C,$7C,$00,$78,$7F,$00,$70,$5F,$00,$60,$0F,$00,$40,$07,$00,$00,$00,$00
+gspr_m19:
+        .byte $00,$00,$00,$18,$1C,$00,$6E,$07,$00,$7E,$7F,$00,$7E,$7F,$00,$78,$7F,$00,$7E,$7F,$00,$7E,$7F,$00
+        .byte $7C,$7F,$00,$7C,$7F,$00,$7C,$7F,$00,$78,$7F,$00,$70,$7F,$00,$60,$0F,$00,$40,$07,$00,$00,$00,$00
+game_spr_data_lo: .byte <gspr_d00,<gspr_d01,<gspr_d02,<gspr_d03,<gspr_d04,<gspr_d05,<gspr_d06,<gspr_d07,<gspr_d08,<gspr_d09,<gspr_d10,<gspr_d11,<gspr_d12,<gspr_d13,<gspr_d14,<gspr_d15,<gspr_d16,<gspr_d17,<gspr_d18,<gspr_d19
+game_spr_data_hi: .byte >gspr_d00,>gspr_d01,>gspr_d02,>gspr_d03,>gspr_d04,>gspr_d05,>gspr_d06,>gspr_d07,>gspr_d08,>gspr_d09,>gspr_d10,>gspr_d11,>gspr_d12,>gspr_d13,>gspr_d14,>gspr_d15,>gspr_d16,>gspr_d17,>gspr_d18,>gspr_d19
+game_spr_msk_lo:  .byte <gspr_m00,<gspr_m01,<gspr_m02,<gspr_m03,<gspr_m04,<gspr_m05,<gspr_m06,<gspr_m07,<gspr_m08,<gspr_m09,<gspr_m10,<gspr_m11,<gspr_m12,<gspr_m13,<gspr_m14,<gspr_m15,<gspr_m16,<gspr_m17,<gspr_m18,<gspr_m19
+game_spr_msk_hi:  .byte >gspr_m00,>gspr_m01,>gspr_m02,>gspr_m03,>gspr_m04,>gspr_m05,>gspr_m06,>gspr_m07,>gspr_m08,>gspr_m09,>gspr_m10,>gspr_m11,>gspr_m12,>gspr_m13,>gspr_m14,>gspr_m15,>gspr_m16,>gspr_m17,>gspr_m18,>gspr_m19
+game_spr_pallo:
+        .byte $00,$FF,$FF,$FF,$FF,$00,$F0,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$00,$FF,$FF,$00,$FF,$FF,$FF,$FF,$FF,$FF
+        .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF
+game_spr_palhi:
+        .byte $00,$FF,$FF,$FF,$FF,$00,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$00,$FF,$FF,$00,$FF,$FF,$FF,$FF,$FF,$FF
+        .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF
+game_spr_h:
+        .byte $08,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$03,$10,$10,$08,$10,$10,$10,$10,$10,$10
+        .byte $10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10,$10
+mus2_9c:
+        .byte $09,$21,$42,$01,$00,$00,$04,$21,$34,$01,$00,$00,$04,$21,$34
+        .byte $01,$00,$00,$09,$21,$42,$01,$00,$00,$04,$21,$34,$01,$00,$00
+        .byte $05,$21,$34,$0A,$1A,$42,$04,$16,$34,$01,$00,$00,$05,$16,$34
+        .byte $04,$1A,$42,$01,$00,$00,$05,$1A,$42,$0A,$21,$34,$0A,$16,$45
+        .byte $04,$19,$3A,$01,$00,$00,$05,$19,$3A,$04,$1A,$58,$01,$00,$00
+        .byte $05,$1A,$58,$04,$1D,$58,$01,$00,$00,$05,$1D,$58,$0A,$21,$42
+        .byte $09,$21,$58,$01,$00,$00,$02,$21,$21,$12,$21,$2C,$02,$21,$21
+        .byte $00
+mus2_90:
+        .byte $0A,$2C,$45,$03,$23,$45,$07,$1D,$45,$07,$23,$45,$0A,$27,$42
+        .byte $03,$21,$42,$07,$1A,$42,$07,$21,$42,$0A,$23,$3A,$03,$1D,$3A
+        .byte $07,$17,$3A,$07,$1D,$3A,$14,$16,$58,$00
+mus2_93:
+        .byte $11,$13,$1F,$0D,$15,$1F,$11,$11,$1F,$11,$13,$1F,$03,$15,$1F
+        .byte $01,$00,$00,$11,$15,$1F,$0D,$17,$1F,$11,$13,$1F,$11,$15,$1F
+        .byte $03,$17,$1F,$01,$00,$00,$0D,$17,$1D,$04,$19,$1F,$0D,$17,$1D
+        .byte $04,$13,$17,$11,$15,$1A,$0D,$1A,$1D,$38,$13,$1F,$00
+; Exact ColecoVision SN76489 SFX (pitch = 24*v+14 cycles, dur = 60Hz ticks)
 sfx_01:
-        .byte $2F,$01,$2F,$01,$3D,$01,$3D,$01,$FF,$FF
+        .byte $15,$02,$1B,$02,$FF
+sfx_02:
+        .byte $36,$01,$3C,$01,$00,$08,$2A,$01,$30,$01,$FF
 sfx_03:
-        .byte $7E,$02,$70,$02,$77,$02,$64,$02,$53,$02,$47,$02,$FF,$FF
+        .byte $36,$02,$30,$02,$33,$02,$2B,$02,$24,$02,$1F,$02,$FF
 sfx_04:
-        .byte $FE,$01,$FE,$01,$FE,$01,$0C,$01,$7F,$02,$70,$02,$62,$02,$53,$02
-        .byte $45,$02,$41,$02,$3D,$02,$3A,$02,$36,$02,$FF,$FF
+        .byte $9B,$03,$00,$01,$36,$02,$30,$02,$2A,$02,$24,$02,$1E,$02,$1C,$02
+        .byte $1B,$02,$19,$02,$18,$02,$FF
 sfx_05:
-        .byte $FE,$01,$FE,$01,$FF,$FF
+        .byte $C2,$02,$BE,$02,$C2,$02,$BE,$02,$C2,$02,$BE,$02,$FF
 sfx_06:
-        .byte $3C,$02,$2D,$02,$FF,$FF
+        .byte $FF
 sfx_07:
-        .byte $97,$01,$68,$01,$78,$01,$49,$01,$59,$01,$2A,$01,$3A,$01,$1B,$01
-        .byte $FF,$FF
+        .byte $40,$01,$2D,$01,$33,$01,$20,$01,$26,$01,$13,$01,$19,$01,$0C,$01,$FF
 sfx_08:
-        .byte $FE,$01,$FE,$01,$FE,$01,$FE,$01,$FE,$01,$FE,$01,$FE,$01,$FE,$01
-        .byte $FE,$03,$FE,$03,$FE,$03,$FE,$03,$FE,$03,$FE,$03,$FE,$03,$FF,$FF
+        .byte $C9,$01,$C2,$01,$C9,$01,$C2,$01,$C9,$01,$C2,$01,$C9,$01,$C2,$01
+        .byte $C9,$02,$FF
 sfx_09:
-        .byte $FE,$02,$FE,$02,$FE,$02,$FE,$02,$FE,$02,$FE,$02,$FE,$02,$FE,$02
-        .byte $FE,$02,$FE,$02,$FF,$FF
+        .byte $8E,$02,$81,$02,$8E,$02,$81,$02,$8E,$02,$7F,$02,$FF
 sfx_0a:
-        .byte $96,$02,$7D,$02,$5C,$02,$96,$02,$7D,$02,$5C,$02,$FF,$FF
+        .byte $40,$02,$36,$02,$28,$02,$40,$02,$36,$02,$28,$02,$FF
 sfx_0b:
-        .byte $FE,$01,$FE,$01,$FE,$01,$0C,$05,$FF,$FF
+        .byte $7F,$01,$86,$01,$7F,$01,$00,$05,$FF
 sfx_0c:
-        .byte $FE,$04,$BE,$04,$96,$04,$7D,$04,$FE,$04,$BE,$04,$96,$04,$7D,$04
-        .byte $FF,$FF
+        .byte $6C,$04,$51,$04,$40,$04,$36,$04,$6C,$04,$51,$04,$40,$04,$36,$04,$FF
 sfx_0d:
-        .byte $53,$03,$36,$03,$53,$03,$36,$03,$53,$03,$36,$03,$53,$03,$36,$03
-        .byte $53,$03,$36,$03,$53,$03,$FF,$FF
+        .byte $24,$03,$18,$03,$24,$03,$18,$03,$24,$03,$18,$03,$FF
 sfx_ptr_tbl:
-        .word $0000, sfx_01, sfx_01, sfx_03, sfx_04, sfx_05, sfx_06, sfx_07, sfx_08, sfx_09, sfx_0a, sfx_0b, sfx_0c, sfx_0d
+        .word $0000, sfx_01, sfx_02, sfx_03, sfx_04, sfx_05, sfx_06, sfx_07, sfx_08, sfx_09, sfx_0a, sfx_0b, sfx_0c, sfx_0d
 
         .here
 LoadLCEnd:

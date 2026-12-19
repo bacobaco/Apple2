@@ -1307,6 +1307,38 @@ def launch_gui(args):
             self.root.geometry("1240x740")
             self.root.minsize(920, 580)
 
+            _icon_b64 = (
+                "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAfUlEQVR42mNgGAVQ"
+                "IKes+5+eGKsDTKzc6IKJcsDr10+oikl2QOJu6mKSHfC1SZ6qmGQHPLCyoyoGmUkw"
+                "F9A6DYw6YMAdMLTKgQEvCQe9AxYsXY+C6eoAkIXo+klxxKgDhr4DBjwRjpYDICwp"
+                "o4yCRx0w6oDhkQsGtGs2YgEAYl4UNykTr04AAAAASUVORK5CYII="
+            )
+            try:
+                self._icon_img = tk.PhotoImage(data=_icon_b64)
+                self.root.iconphoto(True, self._icon_img)
+            except Exception:
+                pass
+
+            _roam_b64 = (
+                "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAACHUlEQVR42u2cMU7D"
+                "QBBFc7O9AjUNN0jDAUbiJNyAhoZqT0DDIRBHoEHLWnKkEBElsb0e/9n3pS+liCLn"
+                "/5k/Yyfa3Q4AAAAAoBWePvap0kbmkcPrhDpthR9ELhdoKOUj/DHpBCfh6YIFxc8T"
+                "xceABQZsmUkMcBSfGeAsfkZNP/Gp/okGFKpfc9uh+p32fMTfWPSwdjpWP7nvmP1U"
+                "vmP8kPlOBmTEn/bDySknx84JMeOf4brkbn9LZxhbzbKCZobzSo+Pj8mgXv8xgnGf"
+                "4PsMpzS8S45nQqMhaw3nSRwTWm44jao/jgkrrJfWqPr1Tfh5f7DKEoSmJn4KJP6B"
+                "ScmAHNCATPQQRVcZUCKT6nes/pGJ6id2uth8jL2flbPL+NET//v5PlWWANT8YWa4"
+                "8ADi6z54C2JAUjZAPn6kHzuT/RjQb/xEMEBdfMMADMAADMCAPg0Y8LV/LOI0DPBl"
+                "Vjcgq5ugboARQ74GpAAGDEzMAWZB1zGka0KgGCrjUpHYhhjMXXfBHyNkOiJgF2jN"
+                "h5f9a6osQanRBfVCc0DxdbajoF2gtRUF6wLNe4MoBsjeHQeJIu1/TNQvYMLixzjE"
+                "Q3QexDquQMyEmAd2iJgQ+1TFjZvQx5GWd2+fVlk2xr6OL6tfOFXmGYLlo8+a9TnD"
+                "tex6xdgNea5gEwzN3VX9FR1xzgy7RazD+8+J3nXFAwAAAAAAAAAAAAAAAAAAALAq"
+                "fgESCctmZkqdQQAAAABJRU5ErkJggg=="
+            )
+            try:
+                self._bg_img = tk.PhotoImage(data=_roam_b64)
+            except Exception:
+                self._bg_img = None
+
             style = ttk.Style()
             try:
                 style.theme_use("vista")
@@ -1332,7 +1364,10 @@ def launch_gui(args):
             self.current_entry = None
             self.hgr_photo = None
 
+            self._history_file = os.path.join(os.path.expanduser("~"), ".list_cat_history.json")
+            self.dsk_history = self._load_history()
             self._build_ui()
+            self._start_roaming_apple()
             self._setup_drag_and_drop()
             if self.var_path.get() and os.path.exists(self.var_path.get()):
                 self.refresh()
@@ -1345,7 +1380,11 @@ def launch_gui(args):
             self.top_frame.pack(fill="x", **pad)
             top = self.top_frame
 
-            ttk.Entry(top, textvariable=self.var_path).pack(side="left", fill="x", expand=True, padx=(0, 6))
+            self.cb_path = ttk.Combobox(top, textvariable=self.var_path, values=self.dsk_history)
+            self.cb_path.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            self.cb_path.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
+            self.cb_path.bind("<Return>", lambda _e: self.refresh())
+            self.cb_path.bind("<Button-1>", self._on_path_click)
             ttk.Button(top, text="Parcourir...", command=self.browse_file).pack(side="left", padx=2)
             ttk.Button(top, text="Recharger", command=self.refresh).pack(side="left", padx=2)
             ttk.Button(top, text="Exporter JSON...", command=self.export_json).pack(side="left", padx=(8, 0))
@@ -1652,7 +1691,117 @@ def launch_gui(args):
             except Exception as exc:
                 messagebox.showerror("Erreur de lecture", str(exc))
                 return
+            self._add_to_history(path)
             self._render_views()
+
+        def _load_history(self):
+            try:
+                if os.path.exists(self._history_file):
+                    with open(self._history_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if isinstance(data, list):
+                        return [p for p in data if isinstance(p, str) and p]
+            except Exception:
+                pass
+            return []
+
+        def _add_to_history(self, path):
+            norm = os.path.normpath(path)
+            self.dsk_history = [norm] + [p for p in self.dsk_history if os.path.normpath(p) != norm]
+            self.dsk_history = self.dsk_history[:15]
+            if hasattr(self, "cb_path"):
+                self.cb_path["values"] = self.dsk_history
+            try:
+                with open(self._history_file, "w", encoding="utf-8") as f:
+                    json.dump(self.dsk_history, f, indent=2, ensure_ascii=False)
+            except Exception:
+                pass
+
+        def _on_path_click(self, event):
+            if not self.dsk_history:
+                return
+            # Ouvre la liste deroulante au clic sur le champ texte (hors fleche native)
+            if event.x < max(0, self.cb_path.winfo_width() - 22):
+                self.cb_path.after(10, lambda: self.cb_path.event_generate("<Down>"))
+
+        def _start_roaming_apple(self):
+            if self._bg_img is None:
+                return
+            self._roam_x = 40
+            self._roam_y = 80
+            self._roam_dx = 2
+            self._roam_dy = 2
+            self._roam_dragging = False
+            self._drag_off_x = 0
+            self._drag_off_y = 0
+            key_color = "#010203"
+            self._roam_win = tk.Toplevel(self.root)
+            self._roam_win.overrideredirect(True)
+            self._roam_win.configure(bg=key_color)
+            try:
+                self._roam_win.wm_attributes("-transparentcolor", key_color)
+            except tk.TclError:
+                pass
+            self._roam_win.transient(self.root)
+            lbl = tk.Label(self._roam_win, image=self._bg_img, borderwidth=0, bg=key_color, cursor="fleur")
+            lbl.pack()
+            lbl.bind("<ButtonPress-1>", self._on_apple_press)
+            lbl.bind("<B1-Motion>", self._on_apple_drag)
+            lbl.bind("<ButtonRelease-1>", self._on_apple_release)
+            self.root.after(50, self._animate_apple)
+
+        def _on_apple_press(self, event):
+            self._roam_dragging = True
+            self._drag_off_x = event.x
+            self._drag_off_y = event.y
+
+        def _on_apple_drag(self, event):
+            if not getattr(self, "_roam_dragging", False):
+                return
+            nx = event.x_root - self._drag_off_x
+            ny = event.y_root - self._drag_off_y
+            self._roam_x = nx - self.root.winfo_rootx()
+            self._roam_y = ny - self.root.winfo_rooty()
+            self._roam_win.geometry(f"+{nx}+{ny}")
+
+        def _on_apple_release(self, _event):
+            self._roam_dragging = False
+
+        def _animate_apple(self):
+            if not hasattr(self, "_roam_win"):
+                return
+            try:
+                if self.root.state() == "iconic" or not self.root.winfo_viewable():
+                    self._roam_win.withdraw()
+                    self.root.after(100, self._animate_apple)
+                    return
+                self._roam_win.deiconify()
+                if not getattr(self, "_roam_dragging", False):
+                    w = self.root.winfo_width()
+                    h = self.root.winfo_height()
+                    rx = self.root.winfo_rootx()
+                    ry = self.root.winfo_rooty()
+                    iw = self._bg_img.width()
+                    ih = self._bg_img.height()
+                    if w > iw and h > ih:
+                        self._roam_x += self._roam_dx
+                        self._roam_y += self._roam_dy
+                        if self._roam_x <= 0:
+                            self._roam_x = 0
+                            self._roam_dx = abs(self._roam_dx)
+                        elif self._roam_x + iw >= w:
+                            self._roam_x = w - iw
+                            self._roam_dx = -abs(self._roam_dx)
+                        if self._roam_y <= 0:
+                            self._roam_y = 0
+                            self._roam_dy = abs(self._roam_dy)
+                        elif self._roam_y + ih >= h:
+                            self._roam_y = h - ih
+                            self._roam_dy = -abs(self._roam_dy)
+                        self._roam_win.geometry(f"+{rx + self._roam_x}+{ry + self._roam_y}")
+            except tk.TclError:
+                return
+            self.root.after(30, self._animate_apple)
 
         def _render_views(self):
             res = self.last_result
@@ -1973,6 +2122,15 @@ def launch_gui(args):
             with open(out, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2, ensure_ascii=False)
             messagebox.showinfo("Export JSON", f"Catalogue exporte vers :\n{out}")
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "apple2.disk.inspector.list_cat"
+            )
+        except Exception:
+            pass
 
     root = tk.Tk()
     DiskInspectorApp(root)
