@@ -17,9 +17,15 @@ function getPythonCommand() {
 function getAppleWinPath() {
   const cfg = vscode.workspace.getConfiguration('apple2DskViewer');
   const direct = (cfg.get('appleWinPath') || '').trim();
-  if (direct) return direct;
+  if (direct && fs.existsSync(direct)) return direct;
   const rpwa2 = vscode.workspace.getConfiguration('rpwa2');
-  return (rpwa2.get('emulator.path') || '').trim();
+  const rpwaPath = (rpwa2.get('emulator.path') || '').trim();
+  if (rpwaPath && fs.existsSync(rpwaPath)) return rpwaPath;
+  const applewinCfg = vscode.workspace.getConfiguration('applewin');
+  const awPath = (applewinCfg.get('executablePath') || '').trim();
+  if (awPath && fs.existsSync(awPath)) return awPath;
+  const fallback = 'E:\\Emulateurs\\AppleWin\\AppleWin-x64.exe';
+  return fs.existsSync(fallback) ? fallback : '';
 }
 
 function getBridgeScript(context) {
@@ -31,33 +37,46 @@ function getListCatScript(context) {
 }
 
 function runBridge(context, args) {
-  return new Promise((resolve, reject) => {
-    const py = getPythonCommand();
-    const script = getBridgeScript(context);
-    const fullArgs = [script, ...args];
-    const opts = {
-      maxBuffer: 64 * 1024 * 1024,
-      windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
-    };
+  const configuredPy = getPythonCommand();
+  const candidates = Array.from(new Set([
+    configuredPy,
+    'python',
+    'py',
+    'C:\\Users\\baco\\AppData\\Local\\Programs\\Python\\Python312\\python.exe',
+  ].filter(Boolean)));
+  const script = getBridgeScript(context);
+  const fullArgs = [script, ...args];
+  const opts = {
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+  };
 
-    cp.execFile(py, fullArgs, opts, (err, stdout, stderr) => {
-      if (stdout && stdout.trim()) {
-        try {
-          const parsed = JSON.parse(stdout);
-          if (!parsed.ok) {
-            return reject(new Error(parsed.error || 'Erreur Python inconnue'));
-          }
-          return resolve(parsed);
-        } catch (parseErr) {
-          return reject(new Error(`Reponse JSON invalide (${parseErr.message}): ${stdout.slice(0, 300)}`));
+  return new Promise((resolve, reject) => {
+    const tryNext = (idx) => {
+      const py = candidates[idx];
+      cp.execFile(py, fullArgs, opts, (err, stdout, stderr) => {
+        if (err && err.code === 'ENOENT' && idx + 1 < candidates.length) {
+          return tryNext(idx + 1);
         }
-      }
-      if (err) {
-        return reject(new Error((stderr || err.message || '').trim() || 'Echec de lancement Python'));
-      }
-      return reject(new Error('Sortie vide du script dsk_bridge.py'));
-    });
+        if (stdout && stdout.trim()) {
+          try {
+            const parsed = JSON.parse(stdout);
+            if (!parsed.ok) {
+              return reject(new Error(parsed.error || 'Erreur Python inconnue'));
+            }
+            return resolve(parsed);
+          } catch (parseErr) {
+            return reject(new Error(`Reponse JSON invalide (${parseErr.message}): ${stdout.slice(0, 300)}`));
+          }
+        }
+        if (err) {
+          return reject(new Error((stderr || err.message || '').trim() || 'Echec de lancement Python'));
+        }
+        return reject(new Error('Sortie vide du script dsk_bridge.py'));
+      });
+    };
+    tryNext(0);
   });
 }
 
@@ -89,13 +108,12 @@ function launchAppleWin(filePath) {
     return;
   }
   const emuDir = path.dirname(emuPath);
-  // AppleWin attend un chemin entre guillemets et son propre dossier en cwd
-  const args = ['-d1', `"${normalizedPath}"`];
+  const args = ['-d1', normalizedPath];
   const child = cp.spawn(emuPath, args, {
     cwd: emuDir,
     detached: true,
     stdio: 'ignore',
-    windowsVerbatimArguments: true
+    windowsHide: false
   });
   child.on('error', (err) => {
     vscode.window.showErrorMessage(`Impossible de lancer AppleWin : ${err.message}`);
@@ -230,6 +248,32 @@ class Apple2DskEditorProvider {
             break;
           }
 
+          case 'readUnit': {
+            const track = Number(msg.track ?? 0);
+            const sector = Number(msg.sector ?? 0);
+            const args = ['unit', filePath, String(track), String(sector)];
+            if (msg.block != null) {
+              args.push('--block', String(Number(msg.block)));
+            }
+            if (msg.baseAddr) {
+              args.push('--base', String(msg.baseAddr).replace('$', ''));
+            }
+            if (showDeleted) args.push('--deleted');
+            const unit = await runBridge(this.context, args);
+            post({ type: 'unitData', unit });
+            break;
+          }
+
+          case 'searchDisk': {
+            const query = String(msg.query || '');
+            const args = ['search', filePath, query];
+            if (msg.isHex) args.push('--hex');
+            if (showDeleted) args.push('--deleted');
+            const result = await runBridge(this.context, args);
+            post({ type: 'searchData', result });
+            break;
+          }
+
           case 'exportFile': {
             const rawName = String(msg.name || 'export').replace(/[\\/:*?"<>|]/g, '_').trim() || 'export';
             const asText = Boolean(msg.asText);
@@ -301,6 +345,15 @@ class Apple2DskEditorProvider {
   }
 }
 
+function resolveTargetUri(uri) {
+  if (uri) return uri;
+  const activeTab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
+  if (activeTab && activeTab.input && activeTab.input.uri) {
+    return activeTab.input.uri;
+  }
+  return vscode.window.activeTextEditor?.document?.uri;
+}
+
 function activate(context) {
   const provider = new Apple2DskEditorProvider(context);
   context.subscriptions.push(
@@ -312,9 +365,9 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('apple2DskViewer.openViewer', async (uri) => {
-      const target = uri || vscode.window.activeTextEditor?.document?.uri;
+      const target = resolveTargetUri(uri);
       if (!target) {
-        vscode.window.showWarningMessage('Selectionnez un fichier .dsk, .do ou .po.');
+        vscode.window.showWarningMessage('Selectionnez une image disquette Apple II.');
         return;
       }
       await vscode.commands.executeCommand('vscode.openWith', target, VIEW_TYPE);
@@ -323,7 +376,7 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('apple2DskViewer.openWithGui', (uri) => {
-      const target = uri || vscode.window.activeTextEditor?.document?.uri;
+      const target = resolveTargetUri(uri);
       if (!target) return;
       launchTkinterGui(context, target.fsPath);
     })
@@ -331,7 +384,7 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('apple2DskViewer.openInAppleWin', (uri) => {
-      const target = uri || vscode.window.activeTextEditor?.document?.uri;
+      const target = resolveTargetUri(uri);
       if (!target) return;
       launchAppleWin(target.fsPath);
     })

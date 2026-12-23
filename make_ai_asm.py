@@ -24,10 +24,7 @@ GAMES = [
     (os.path.join("pong", "pong.asm"),               os.path.join("pong", "pong.bin"),               "PONG",        0x6000, "PONG ARCADE (HGR)"),
     (os.path.join("artillerie", "artillerie.asm"),   os.path.join("artillerie", "artillerie.bin"),   "ARTILLERIE",  0x4000, "ARTILLERIE (HGR)"),
     (os.path.join("pipopipette", "pipopipette.asm"), os.path.join("pipopipette", "pipopipette.bin"), "PIPOPIPETTE", 0x6000, "PIPOPIPETTE (HGR)"),
-    (os.path.join("snake", "snake-hgr.asm"),         os.path.join("snake", "snake-hgr.bin"),         "SNAKE-HGR",   0x4000, "SNAKE HGR (280x192)"),
-    (os.path.join("snake", "snake-gr.asm"),          os.path.join("snake", "snake-gr.bin"),          "SNAKE-GR",    0x4000, "SNAKE LORES (GR 40x40)"),
-    (os.path.join("snake", "snake-txt.asm"),         os.path.join("snake", "snake-txt.bin"),         "SNAKE-TXT",   0x4000, "SNAKE TEXTE (40x24)"),
-    (os.path.join("snake", "snake_kimi.asm"),        os.path.join("snake", "snake_kimi.bin"),        "SNAKE-KIMI",  0x6000, "SNAKE ACCELERATION (KIMI)"),
+    (os.path.join("snake", "snake-hgr.asm"),         os.path.join("snake", "snake-hgr.bin"),         "SNAKE",       0x4000, "SNAKE (HGR 280x192)"),
     (os.path.join("1000bornes", "1000bornes.asm"),   os.path.join("1000bornes", "1000bornes.bin"),   "BORNES",      0x4000, "1000 BORNES (MO5 1985)"),
     (os.path.join("musique", "bach.asm"),            os.path.join("musique", "bach.bin"),            "BACH",        0x4000, "JUKEBOX 2 VOIX (BACH & BEATLES)"),
     (os.path.join("pi", "pi.asm"),                   os.path.join("pi", "pi.bin"),                   "PI",          0x1000, "CALCUL DE PI (STREAMING CONTINU)"),
@@ -43,7 +40,7 @@ def build_disk():
     # 1. Compile all ASM games with 64tass
     for src, bin_out, cat_name, addr, desc in GAMES:
         print(f"Compiling {src} -> {bin_out}...")
-        fmt_flag = "-b" if cat_name == "CPK" else "--cbm-prg"
+        fmt_flag = "-b" if cat_name in ("CPK", "ARTILLERIE", "SNAKE") else "--cbm-prg"
         res = subprocess.run(["64tass", fmt_flag, "-o", bin_out, src], capture_output=True, text=True)
         if res.returncode != 0:
             print(f"ERROR assembling {src}:\n{res.stderr}")
@@ -122,28 +119,22 @@ def build_disk():
         '70 VTAB 7: HTAB 3: PRINT "3. PONG ARCADE (HGR)"\n'
         '80 VTAB 8: HTAB 3: PRINT "4. ARTILLERIE (HGR)"\n'
         '90 VTAB 9: HTAB 3: PRINT "5. PIPOPIPETTE (HGR)"\n'
-        '100 VTAB 10: HTAB 3: PRINT "6. SNAKE HGR (280x192)"\n'
-        '110 VTAB 11: HTAB 3: PRINT "7. SNAKE LORES (GR 40x40)"\n'
-        '120 VTAB 12: HTAB 3: PRINT "8. SNAKE TEXTE (40x24)"\n'
-        '130 VTAB 13: HTAB 3: PRINT "9. SNAKE ACCELERATION (KIMI)"\n'
-        '145 VTAB 14: HTAB 3: PRINT "B. 1000 BORNES (MO5 1985)"\n'
-        '150 VTAB 15: HTAB 3: PRINT "P. PANG! ARCADE (1989 HGR)"\n'
-        '151 VTAB 16: HTAB 3: PRINT "K. CABBAGE PATCH KIDS (COLECO)"\n'
-        '152 VTAB 17: HTAB 3: PRINT "C. CALCUL DE PI (STREAMING)"\n'
-        '155 VTAB 18: HTAB 3: PRINT "M. JUKEBOX 2 VOIX (BACH)"\n'
-        '160 VTAB 19: HTAB 3: PRINT "Q. QUITTER VERS LE PROMPT DOS"\n'
-        '170 VTAB 20: HTAB 3: PRINT "--------------------------------"\n'
-        '180 VTAB 21: HTAB 3: PRINT "VOTRE CHOIX : ";\n'
+        '100 VTAB 10: HTAB 3: PRINT "6. SNAKE (HGR 280x192)"\n'
+        '145 VTAB 11: HTAB 3: PRINT "B. 1000 BORNES (MO5 1985)"\n'
+        '150 VTAB 12: HTAB 3: PRINT "P. PANG! ARCADE (1989 HGR)"\n'
+        '151 VTAB 13: HTAB 3: PRINT "K. CABBAGE PATCH KIDS (COLECO)"\n'
+        '152 VTAB 14: HTAB 3: PRINT "C. CALCUL DE PI (STREAMING)"\n'
+        '155 VTAB 15: HTAB 3: PRINT "M. JUKEBOX 2 VOIX (BACH)"\n'
+        '160 VTAB 16: HTAB 3: PRINT "Q. QUITTER VERS LE PROMPT DOS"\n'
+        '170 VTAB 17: HTAB 3: PRINT "--------------------------------"\n'
+        '180 VTAB 18: HTAB 3: PRINT "VOTRE CHOIX : ";\n'
         '190 GET A$: PRINT A$\n'
         '200 IF A$ = "1" THEN PRINT CHR$(4);"BRUN INVADERS"\n'
         '210 IF A$ = "2" THEN PRINT CHR$(4);"BRUN FLAPPY"\n'
         '220 IF A$ = "3" THEN PRINT CHR$(4);"BRUN PONG"\n'
         '230 IF A$ = "4" THEN PRINT CHR$(4);"BRUN ARTILLERIE"\n'
         '240 IF A$ = "5" THEN PRINT CHR$(4);"BRUN PIPOPIPETTE"\n'
-        '250 IF A$ = "6" THEN PRINT CHR$(4);"BRUN SNAKE-HGR"\n'
-        '260 IF A$ = "7" THEN PRINT CHR$(4);"BRUN SNAKE-GR"\n'
-        '270 IF A$ = "8" THEN PRINT CHR$(4);"BRUN SNAKE-TXT"\n'
-        '280 IF A$ = "9" THEN PRINT CHR$(4);"BRUN SNAKE-KIMI"\n'
+        '250 IF A$ = "6" THEN PRINT CHR$(4);"BRUN SNAKE"\n'
         '295 IF A$ = "B" OR A$ = "b" THEN PRINT CHR$(4);"BRUN BORNES"\n'
         '300 IF A$ = "P" OR A$ = "p" THEN PRINT CHR$(4);"BRUN PANG"\n'
         '301 IF A$ = "K" OR A$ = "k" THEN PRINT CHR$(4);"BRUN CPK"\n'

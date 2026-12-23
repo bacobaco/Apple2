@@ -1,21 +1,21 @@
-# Apple II DSK Viewer (Extension Antigravity IDE)
+# Apple II DSK Viewer (Extension Antigravity IDE v2.0.0)
 
-Extension locale pour inspecter automatiquement les images disquettes Apple II (`.dsk`, `.do`, `.po` — DOS 3.3 et ProDOS) d'un simple clic dans Antigravity IDE.
+Extension locale pour inspecter automatiquement les images disquettes Apple II (`.dsk`, `.do`, `.po`, `.d13`, `.2mg`, `.hdv`, `.img`, `.nib`, `.woz` — DOS 3.3, DOS 3.2, ProDOS, Apple Pascal et Brut/Protégé) d'un simple clic dans Antigravity IDE.
 
-Elle réutilise le moteur d'analyse de [`list_cat.py`](../../list_cat.py) (copié dans `scripts/list_cat.py` pour rester autonome quel que soit le dossier ouvert).
+Elle réutilise le moteur d'analyse de [`list_cat.py`](../../list_cat.py) enrichi par [`disk_forensics.py`](scripts/disk_forensics.py).
 
 ## Fonctionnalités
 
-- **Catalogue & Aperçu** : tableau filtrable et triable + aperçu instantané selon le type (Applesoft BASIC, Integer BASIC, Source S-C Assembler, Texte Apple II, Répertoire ProDOS, Désassemblage 6502, Hex Dump, Chaînes ASCII, Image HGR 280×192 couleur / vert phosphore).
-- **Export** : export binaire brut, export texte décodé/désassemblé, copie presse-papiers et export rapport JSON.
-- **Carte VTOC / Bitmap interactive** : survol pour identifier le secteur/bloc et son fichier propriétaire, clic pour ouvrir le fichier, surbrillance des secteurs de données et listes T/S du fichier sélectionné.
-- **Diagnostic & Mémoire 64 Ko** : vérification VTOC/Bitmap ↔ catalogue (doublons, chevauchements, orphelins, erreurs T/S, alertes `>$9600`) + visualisation graphique des zones de chargement par rapport à HGR1 (`$2000`), HGR2 (`$4000`), DOS 3.3 (`$9600`) et I/O (`$C000`).
-- **Infos techniques** : métadonnées VTOC / volume ProDOS, secteur de boot (hex + chaînes détectées), répartition par type de fichier.
-- **Actions rapides** : auto-rafraîchissement si la disquette change sur disque, ouverture dans `list_cat.py --interface` (Tkinter), lancement dans AppleWin (`rpwa2.emulator.path` ou `apple2DskViewer.appleWinPath`).
+- **Multi-formats universel** : conteneurs `RAW`, `2IMG` (en-tête & commentaire), `NIB` (décodage GCR 6-et-2 / 5-et-3), `WOZ1`/`WOZ2` (flux bitstream, `INFO`, `TMAP`, `TRKS`, `META`, rapport GCR par piste), `DiskCopy 4.2`, ainsi que les systèmes de fichiers `DOS 3.3`, `DOS 3.2 (13 sect.)`, `ProDOS`, `Apple Pascal` et un repli `Brut / Custom`.
+- **Catalogue & Aperçu enrichi** : tableau filtrable et triable + aperçu instantané (Applesoft BASIC, Integer BASIC, Source S-C Assembler, Texte Apple II, Répertoire ProDOS, Désassemblage 6502, Hex Dump, Chaînes ASCII, Image HGR 280×192) + **Empreinte 6502** (appels ROM/I/O/Hardware Apple II détectés, CRC32, entropie, slack disque, dates/permissions ProDOS).
+- **Explorateur Secteurs / Blocs & Recherche Globale** : inspection directe de n'importe quelle piste/secteur (`Txx/Syy`) ou bloc (`Bxxxx`) — décodage structurel automatique (VTOC, Catalogue, T/S List, Répertoire ProDOS), Hex+ASCII, désassemblage 6502 avec adresse de base réglable — et **recherche texte Apple II (bit 7) ou hexadécimale sur toute la disquette**.
+- **Carte VTOC / Bitmap interactive** : détection en violet des secteurs/blocs **libres mais non-vides (données fantômes/cachées)**, clic sur n'importe quelle case pour inspecter le fichier ou ouvrir le secteur brut dans l'Explorateur.
+- **Diagnostic, Analyse DOS & Mémoire 64 Ko** : vérification VTOC/Bitmap ↔ catalogue, détection du programme lancé au boot (`HELLO`), variante DOS, commandes DOS absentes/neutralisées, secteurs cachés/orphelins cliquables et carte mémoire 64 Ko.
+- **Infos techniques** : empreintes (`CRC32`, `MD5`, `SHA-256`), métadonnées conteneur (`WOZ META/INFO`, `2IMG`, table GCR par piste), VTOC/ProDOS et **désassemblage 6502 complet du secteur de boot (`$0800`)**.
 
 ## Reconstruction & Réinstallation
 
 ```powershell
 python build_vsix.py
-antigravity-ide --install-extension apple2-dsk-viewer-1.0.0.vsix --force
+antigravity-ide --install-extension apple2-dsk-viewer-2.0.0.vsix --force
 ```

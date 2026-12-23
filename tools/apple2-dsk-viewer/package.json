@@ -1,8 +1,8 @@
 {
   "name": "apple2-dsk-viewer",
   "displayName": "Apple II DSK Viewer",
-  "description": "Apercu interactif complet des images disquettes Apple II (DOS 3.3 & ProDOS : .dsk, .do, .po) base sur list_cat.py : catalogue, apercu BASIC/ASM/Hex/Texte/HGR, carte VTOC interactive, diagnostic et carte memoire 64 Ko.",
-  "version": "1.0.1",
+  "description": "Inspecteur multi-formats complet pour disquettes Apple II (.dsk, .do, .po, .d13, .2mg, .hdv, .img, .nib, .woz) : DOS 3.3/3.2, ProDOS, Apple Pascal, CP/M & Brut, explorateur secteurs/blocs, recherche globale, empreinte 6502, HGR et diagnostic VTOC.",
+  "version": "2.0.0",
   "publisher": "local",
   "engines": {
     "vscode": "^1.80.0"
@@ -39,7 +39,19 @@
           { "filenamePattern": "*.do" },
           { "filenamePattern": "*.DO" },
           { "filenamePattern": "*.po" },
-          { "filenamePattern": "*.PO" }
+          { "filenamePattern": "*.PO" },
+          { "filenamePattern": "*.d13" },
+          { "filenamePattern": "*.D13" },
+          { "filenamePattern": "*.2mg" },
+          { "filenamePattern": "*.2MG" },
+          { "filenamePattern": "*.hdv" },
+          { "filenamePattern": "*.HDV" },
+          { "filenamePattern": "*.img" },
+          { "filenamePattern": "*.IMG" },
+          { "filenamePattern": "*.nib" },
+          { "filenamePattern": "*.NIB" },
+          { "filenamePattern": "*.woz" },
+          { "filenamePattern": "*.WOZ" }
         ],
         "priority": "default"
       }
@@ -64,17 +76,17 @@
     "menus": {
       "explorer/context": [
         {
-          "when": "resourceExtname == .dsk || resourceExtname == .DSK || resourceExtname == .do || resourceExtname == .DO || resourceExtname == .po || resourceExtname == .PO",
+          "when": "resourceExtname == .dsk || resourceExtname == .DSK || resourceExtname == .do || resourceExtname == .DO || resourceExtname == .po || resourceExtname == .PO || resourceExtname == .d13 || resourceExtname == .D13 || resourceExtname == .2mg || resourceExtname == .2MG || resourceExtname == .hdv || resourceExtname == .HDV || resourceExtname == .img || resourceExtname == .IMG || resourceExtname == .nib || resourceExtname == .NIB || resourceExtname == .woz || resourceExtname == .WOZ",
           "command": "apple2DskViewer.openViewer",
           "group": "navigation@1"
         },
         {
-          "when": "resourceExtname == .dsk || resourceExtname == .DSK || resourceExtname == .do || resourceExtname == .DO || resourceExtname == .po || resourceExtname == .PO",
+          "when": "resourceExtname == .dsk || resourceExtname == .DSK || resourceExtname == .do || resourceExtname == .DO || resourceExtname == .po || resourceExtname == .PO || resourceExtname == .d13 || resourceExtname == .D13 || resourceExtname == .2mg || resourceExtname == .2MG || resourceExtname == .hdv || resourceExtname == .HDV || resourceExtname == .img || resourceExtname == .IMG || resourceExtname == .nib || resourceExtname == .NIB || resourceExtname == .woz || resourceExtname == .WOZ",
           "command": "apple2DskViewer.openWithGui",
           "group": "navigation@2"
         },
         {
-          "when": "resourceExtname == .dsk || resourceExtname == .DSK || resourceExtname == .do || resourceExtname == .DO || resourceExtname == .po || resourceExtname == .PO",
+          "when": "resourceExtname == .dsk || resourceExtname == .DSK || resourceExtname == .do || resourceExtname == .DO || resourceExtname == .po || resourceExtname == .PO || resourceExtname == .d13 || resourceExtname == .D13 || resourceExtname == .2mg || resourceExtname == .2MG || resourceExtname == .hdv || resourceExtname == .HDV || resourceExtname == .img || resourceExtname == .IMG || resourceExtname == .nib || resourceExtname == .NIB || resourceExtname == .woz || resourceExtname == .WOZ",
           "command": "apple2DskViewer.openInAppleWin",
           "group": "navigation@3"
         }

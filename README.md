@@ -221,7 +221,7 @@ Une disquette bootable spéciale créée comme cadeau surprise pour "Grand Frèr
 
 ### 4. Jouer dans l'émulateur
 Insérez l'image [`AI-ASM.DSK`](file:///AI-ASM.DSK) ou [`ANNIVERSAIRE.DSK`](file:///anniversaire/ANNIVERSAIRE.DSK) dans le lecteur 1 de votre émulateur :
-- Un menu interactif démarre automatiquement au boot (`HELLO`) et vous permet de sélectionner n'importe quel jeu (`1` à `9`, `A`, `B`, `C`, `K`, `P`, `M`).
+- Un menu interactif démarre automatiquement au boot (`HELLO`) et vous permet de sélectionner n'importe quel jeu (`1` à `6`, `B`, `P`, `K`, `C`, `M`).
 - Vous pouvez également lancer directement un jeu depuis le prompt Applesoft `]` :
 ```basic
 BRUN INVADERS
@@ -229,13 +229,8 @@ BRUN FLAPPY
 BRUN PONG
 BRUN ARTILLERIE
 BRUN PIPOPIPETTE
-BRUN BORNES
-BRUN SNAKE-HGR
-BRUN SNAKE-GR
-BRUN SNAKE-TXT
-BRUN SNAKE-KIMI
 BRUN SNAKE
-RUN SNAKE_2L
+BRUN BORNES
 BLOAD PI: CALL 4096
 BRUN BACH
 BRUN PANG

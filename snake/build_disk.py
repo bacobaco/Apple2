@@ -205,21 +205,20 @@ def update_ai_asm_disk():
         print(f"  (AI-ASM.DSK non present, ignore)")
         return
 
-    for game in SNAKE_GAMES:
-        with open(game["bin"], "rb") as f:
-            raw_data = f.read()
-        addr = game["addr"]
-        cat_name = game["cat_name"]
-        
-        if len(raw_data) >= 2 and raw_data[0] == (addr & 0xFF) and raw_data[1] == (addr >> 8):
-            raw_data = raw_data[2:]
+    # Seul snake-hgr est conserve sur AI-ASM.DSK sous le nom 'SNAKE'
+    game = SNAKE_GAMES[0]
+    with open(game["bin"], "rb") as f:
+        raw_data = f.read()
+    addr = game["addr"]
+    if len(raw_data) >= 2 and raw_data[0] == (addr & 0xFF) and raw_data[1] == (addr >> 8):
+        raw_data = raw_data[2:]
 
-        dos_bin_data = struct.pack("<HH", addr, len(raw_data)) + raw_data
-        try:
-            bas2dsk.write_file_to_dsk(AI_ASM_DSK, cat_name, dos_bin_data, 0x04)
-            print(f"  Mis a jour '{cat_name}' dans AI-ASM.DSK")
-        except Exception as e:
-            print(f"  [ATTENTION] Impossible de synchroniser '{cat_name}' dans AI-ASM.DSK: {e}")
+    dos_bin_data = struct.pack("<HH", addr, len(raw_data)) + raw_data
+    try:
+        bas2dsk.write_file_to_dsk(AI_ASM_DSK, "SNAKE", dos_bin_data, 0x04)
+        print("  Mis a jour 'SNAKE' (snake-hgr) dans AI-ASM.DSK")
+    except Exception as e:
+        print(f"  [ATTENTION] Impossible de synchroniser 'SNAKE' dans AI-ASM.DSK: {e}")
 
 if __name__ == "__main__":
     compile_asm()

@@ -58,6 +58,7 @@ INCLUDE_FILES = [
     os.path.join("media", "webview.css"),
     os.path.join("media", "webview.js"),
     os.path.join("scripts", "dsk_bridge.py"),
+    os.path.join("scripts", "disk_forensics.py"),
     os.path.join("scripts", "list_cat.py"),
 ]
 

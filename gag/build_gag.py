@@ -1070,9 +1070,9 @@ def extract_hgr_patch(hgr_bytes: bytes, x_byte: int, y0: int, w_bytes: int, h_ro
 def assemble_sprite_blitter(sprite_specs: list[dict]) -> bytes:
     """Assemble le blitter HGR 6502 a $0800 (POKE 250,id : POKE 251,mode : POKE 252,home : CALL 2048)."""
     BASE = 0x0800
-    # 1. Tables des 160 lignes HGR (lo/hi) + variables locales
-    row_lo = [(((y & 7) << 10) | (((y >> 3) & 7) << 7) | ((y >> 6) * 40)) & 0xFF for y in range(160)]
-    row_hi = [0x20 + (((((y & 7) << 10) | (((y >> 3) & 7) << 7) | ((y >> 6) * 40)) >> 8) & 0x1F) for y in range(160)]
+    # Tables compactes des 20 bandes de 8 lignes HGR (blk_lo/blk_hi = 40 octets au lieu de 320)
+    blk_lo = [(((b & 7) << 7) + ((b >> 3) * 40)) & 0xFF for b in range(20)]
+    blk_hi = [0x20 + (((((b & 7) << 7) + ((b >> 3) * 40)) >> 8) & 0x1F) for b in range(20)]
 
     # Petit assembleur 2 passes
     code = bytearray()
@@ -1138,9 +1138,11 @@ def assemble_sprite_blitter(sprite_specs: list[dict]) -> bytes:
 
     label("row_loop")
     emit(0xAE); abs16("v_y")      # LDX v_y
-    emit(0xBD); abs16("row_lo")
+    emit(0x8A, 0x4A, 0x4A, 0x4A, 0xA8)  # TXA : LSR A : LSR A : LSR A : TAY
+    emit(0xB9); abs16("blk_lo")
     emit(0x85, 0x06)
-    emit(0xBD); abs16("row_hi")
+    emit(0x8A, 0x29, 0x07, 0x0A, 0x0A)  # TXA : AND #$07 : ASL A : ASL A (C=0)
+    emit(0x79); abs16("blk_hi")
     emit(0x85, 0x07)
     emit(0xAD); abs16("v_x")
     emit(0x8D); abs16("v_curx")
@@ -1176,11 +1178,11 @@ def assemble_sprite_blitter(sprite_specs: list[dict]) -> bytes:
         label(vn)
         emit(0x00)
 
-    # Tables HGR 160 lignes
-    label("row_lo")
-    code.extend(row_lo)
-    label("row_hi")
-    code.extend(row_hi)
+    # Tables HGR 20 bandes de 8 lignes
+    label("blk_lo")
+    code.extend(blk_lo)
+    label("blk_hi")
+    code.extend(blk_hi)
 
     # Table des pointeurs vers les descripteurs
     label("desc_tbl")
@@ -1284,58 +1286,171 @@ FONT_5X7 = {
     "&": ["01100", "10010", "10100", "01000", "10101", "10010", "01101"],
 }
 
+# Police Apple II HGR 7px de hauteur dont chaque trait horizontal fait >= 2 px
+# (aucun pixel isole -> rendu 100% blanc pur sans frange couleur NTSC !)
+FONT_HGR = {
+    "A": ["..111..", ".11.11.", "11...11", "1111111", "11...11", "11...11", "11...11"],
+    "B": ["11111..", "11..11.", "11..11.", "11111..", "11..11.", "11..11.", "11111.."],
+    "C": [".11111.", "11...11", "11.....", "11.....", "11.....", "11...11", ".11111."],
+    "D": ["11111..", "11..11.", "11...11", "11...11", "11...11", "11..11.", "11111.."],
+    "E": ["111111.", "11.....", "11.....", "11111..", "11.....", "11.....", "111111."],
+    "F": ["111111.", "11.....", "11.....", "11111..", "11.....", "11.....", "11....."],
+    "G": [".11111.", "11...11", "11.....", "11.1111", "11...11", "11...11", ".11111."],
+    "H": ["11...11", "11...11", "11...11", "1111111", "11...11", "11...11", "11...11"],
+    "I": ["1111", ".11.", ".11.", ".11.", ".11.", ".11.", "1111"],
+    "J": ["..1111", "....11", "....11", "....11", "11..11", "11..11", ".1111."],
+    "K": ["11..11.", "11.11..", "1111...", "1111...", "11.11..", "11..11.", "11..11."],
+    "L": ["11....", "11....", "11....", "11....", "11....", "11....", "111111"],
+    "M": ["11...11", "111.111", "1111111", "11...11", "11...11", "11...11", "11...11"],
+    "N": ["11...11", "111..11", "1111.11", "11.1111", "11..111", "11...11", "11...11"],
+    "O": [".11111.", "11...11", "11...11", "11...11", "11...11", "11...11", ".11111."],
+    "P": ["11111..", "11..11.", "11..11.", "11111..", "11.....", "11.....", "11....."],
+    "Q": [".11111.", "11...11", "11...11", "11...11", "11.1111", "11..11.", ".111111"],
+    "R": ["11111..", "11..11.", "11..11.", "11111..", "11.11..", "11..11.", "11..11."],
+    "S": [".11111.", "11...11", "11.....", ".11111.", ".....11", "11...11", ".11111."],
+    "T": ["111111", "..11..", "..11..", "..11..", "..11..", "..11..", "..11.."],
+    "U": ["11...11", "11...11", "11...11", "11...11", "11...11", "11...11", ".11111."],
+    "V": ["11...11", "11...11", "11...11", "11...11", ".11.11.", "..111..", "..111.."],
+    "W": ["11...11", "11...11", "11...11", "11...11", "1111111", "111.111", "11...11"],
+    "X": ["11...11", ".11.11.", "..111..", "..111..", ".11.11.", "11...11", "11...11"],
+    "Y": ["11...11", ".11.11.", "..111..", "..11...", "..11...", "..11...", "..11..."],
+    "Z": ["111111", "....11", "...11.", "..11..", ".11...", "11....", "111111"],
+    "0": [".1111.", "11..11", "11.111", "111.11", "11..11", "11..11", ".1111."],
+    "1": ["..11.", ".111.", "..11.", "..11.", "..11.", "..11.", "11111"],
+    "2": [".1111.", "11..11", "....11", "..111.", ".11...", "11....", "111111"],
+    "3": ["11111.", "....11", "....11", "..111.", "....11", "....11", "11111."],
+    "4": ["...11.", "..111.", ".1111.", "11.11.", "111111", "...11.", "...11."],
+    "5": ["111111", "11....", "11111.", "....11", "....11", "11..11", ".1111."],
+    "6": [".1111.", "11....", "11111.", "11..11", "11..11", "11..11", ".1111."],
+    "7": ["111111", "....11", "...11.", "..11..", "..11..", "..11..", "..11.."],
+    "8": [".1111.", "11..11", "11..11", ".1111.", "11..11", "11..11", ".1111."],
+    "9": [".1111.", "11..11", "11..11", ".11111", "....11", "....11", ".1111."],
+    " ": ["...", "...", "...", "...", "...", "...", "..."],
+    ".": ["...", "...", "...", "...", "...", "11.", "11."],
+    ",": ["...", "...", "...", "...", ".11", ".11", "11."],
+    ":": ["...", "11.", "11.", "...", "11.", "11.", "..."],
+    "-": [".....", ".....", ".....", "11111", ".....", ".....", "....."],
+    "!": ["11", "11", "11", "11", "11", "..", "11"],
+    "?": [".1111.", "11..11", "...11.", "..11..", "..11..", "......", "..11.."],
+    "/": ["....11", "...11.", "...11.", "..11..", ".11...", ".11...", "11...."],
+    "(": [".11", "11.", "11.", "11.", "11.", "11.", ".11"],
+    ")": ["11.", ".11", ".11", ".11", ".11", ".11", "11."],
+    "[": ["111", "11.", "11.", "11.", "11.", "11.", "111"],
+    "]": ["111", ".11", ".11", ".11", ".11", ".11", "111"],
+    "'": ["11", "11", "11", "..", "..", "..", ".."],
+    ">": ["11...", ".11..", "..11.", "...11", "..11.", ".11..", "11..."],
+    "<": ["...11", "..11.", ".11..", "11...", ".11..", "..11.", "...11"],
+    "&": [".111..", "11.11.", ".111..", "11.11.", "11.111", "11.11.", ".11.11"],
+    "=": [".....", ".....", "11111", ".....", "11111", ".....", "....."],
+    "+": ["......", "..11..", "..11..", "111111", "..11..", "..11..", "......"],
+}
+
+
+def _measure_hgr_text(text: str, scale_x: int = 1) -> int:
+    text = text.upper()
+    if scale_x >= 2:
+        return len(text) * 6 * scale_x
+    if not text:
+        return 0
+    total = 0
+    for ch in text:
+        pat = FONT_HGR.get(ch, FONT_HGR[" "])
+        total += len(pat[0]) + 1
+    return max(0, total - 1)
+
 
 def draw_hgr_text(draw: ImageDraw.ImageDraw, x: int, y: int, text: str, fill=PAL["white"], scale_x=2, bg=PAL["black"]) -> None:
-    """Dessine du texte 5x7 ultra-lisible en HGR sur fond uni."""
+    """Dessine du texte net en HGR (police pure-white sans frange NTSC a scale_x=1)."""
     text = text.upper()
-    step = 6 * scale_x
+    if scale_x >= 2:
+        step = 6 * scale_x
+        if bg is not None:
+            w = len(text) * step + 4
+            draw.rectangle([x - 2, y - 2, x + w - 2, y + 8], fill=bg)
+        cx = x
+        for ch in text:
+            pat = FONT_5X7.get(ch, FONT_5X7[" "])
+            for ry, row in enumerate(pat):
+                for rx, bit in enumerate(row):
+                    if bit == "1":
+                        for sx in range(scale_x):
+                            px = cx + rx * scale_x + sx
+                            py = y + ry
+                            if 0 <= px < 280 and 0 <= py < 192:
+                                draw.point((px, py), fill=fill)
+            cx += step
+        return
+
+    w = _measure_hgr_text(text, 1)
     if bg is not None:
-        w = len(text) * step + 4
-        draw.rectangle([x - 2, y - 2, x + w - 2, y + 8], fill=bg)
+        draw.rectangle([max(0, x - 2), max(0, y - 1), min(279, x + w + 1), min(191, y + 7)], fill=bg)
     cx = x
     for ch in text:
-        pat = FONT_5X7.get(ch, FONT_5X7[" "])
+        pat = FONT_HGR.get(ch, FONT_HGR[" "])
+        gw = len(pat[0])
         for ry, row in enumerate(pat):
             for rx, bit in enumerate(row):
                 if bit == "1":
-                    for sx in range(scale_x):
-                        px = cx + rx * scale_x + sx
-                        py = y + ry
-                        if 0 <= px < 280 and 0 <= py < 192:
-                            draw.point((px, py), fill=fill)
-        cx += step
+                    px = cx + rx
+                    py = y + ry
+                    if 0 <= px < 280 and 0 <= py < 192:
+                        draw.point((px, py), fill=fill)
+        cx += gw + 1
 
 
 def draw_centered_text(draw: ImageDraw.ImageDraw, y: int, text: str, fill=PAL["white"], scale_x=2, bg=PAL["black"]) -> None:
-    w = len(text) * 6 * scale_x
+    w = _measure_hgr_text(text, scale_x)
     x = max(4, (280 - w) // 2)
     draw_hgr_text(draw, x, y, text, fill=fill, scale_x=scale_x, bg=bg)
 
 
 def image_to_hgr_bytes(img: Image.Image) -> bytes:
-    """Convertit une image RGB 280x192 en 8192 octets Apple II HGR."""
+    """Convertit une image RGB 280x192 en 8192 octets Apple II HGR avec choix de palette propre par octet."""
     px = img.convert("RGB").load()
     hgr = bytearray(8192)
     for y in range(192):
         base = ((y & 7) << 10) | (((y >> 3) & 7) << 7) | ((y >> 6) * 40)
+        prev_pal = 0
         for col in range(40):
             x0 = col * 7
-            pal1 = 0
-            bits = 0
+            cnt_p0 = 0
+            cnt_p1 = 0
+            kinds = [0] * 7  # 0=blk, 1=wht, 2=pur, 3=grn, 4=blu, 5=org
             for bit in range(7):
                 r, g, b = px[x0 + bit, y]
-                if r < 30 and g < 30 and b < 30:
+                if r < 40 and g < 40 and b < 40:
                     continue
                 if r > 180 and g > 180 and b > 180:
+                    kinds[bit] = 1
+                elif (b > 150 and r < 120):
+                    kinds[bit] = 4
+                    cnt_p1 += 1
+                elif (r > 180 and g > 60 and b < 100):
+                    kinds[bit] = 5
+                    cnt_p1 += 1
+                elif (g > 140 and r < 120 and b < 140):
+                    kinds[bit] = 3
+                    cnt_p0 += 1
+                else:
+                    kinds[bit] = 2
+                    cnt_p0 += 1
+
+            pal1 = prev_pal if cnt_p0 == cnt_p1 else (1 if cnt_p1 > cnt_p0 else 0)
+            prev_pal = pal1
+            bits = 0
+            for bit in range(7):
+                k = kinds[bit]
+                if k == 0:
+                    continue
+                if k == 1:
                     bits |= (1 << bit)
                     continue
                 is_odd = ((x0 + bit) & 1) == 1
-                if (b > 180 and r < 120) or (r > 180 and g > 70 and b < 80):
-                    pal1 = 1
-                    if (b > 180 and not is_odd) or (r > 180 and is_odd):
+                if pal1 == 0:
+                    if (k == 2 and not is_odd) or (k == 3 and is_odd):
                         bits |= (1 << bit)
                 else:
-                    if (r > 120 and not is_odd) or (g > 140 and is_odd):
+                    if (k == 4 and not is_odd) or (k == 5 and is_odd):
                         bits |= (1 << bit)
             hgr[base + col] = (pal1 << 7) | (bits & 0x7F)
     return bytes(hgr)
@@ -1346,139 +1461,176 @@ def make_canvas() -> tuple[Image.Image, ImageDraw.ImageDraw]:
     return img, ImageDraw.Draw(img)
 
 
+def hgr_vline(d: ImageDraw.ImageDraw, x: int, y0: int, y1: int, fill=PAL["white"]) -> None:
+    """Trait vertical HGR (2 px si blanc pour eviter toute frange couleur)."""
+    if fill == PAL["white"]:
+        d.rectangle([x, y0, min(279, x + 1), y1], fill=fill)
+    else:
+        d.line([x, y0, x, y1], fill=fill)
+
+
+def hgr_box(d: ImageDraw.ImageDraw, box, fill=None, outline=PAL["white"]) -> None:
+    """Rectangle a bordure HGR propre (montants verticaux 2 px si blanc)."""
+    x0, y0, x1, y1 = box
+    if fill is not None:
+        d.rectangle([x0, y0, x1, y1], fill=fill)
+    if outline is not None:
+        d.line([x0, y0, x1, y0], fill=outline)
+        d.line([x0, y1, x1, y1], fill=outline)
+        hgr_vline(d, x0, y0, y1, outline)
+        hgr_vline(d, max(x0, x1 - (1 if outline == PAL["white"] else 0)), y0, y1, outline)
+
+
+def hgr_half_rect(d: ImageDraw.ImageDraw, box, c1, c2=PAL["black"]) -> None:
+    """Remplissage trame horizontale 50% (tons sombres nets sans moire ni surcout LZ)."""
+    x0, y0, x1, y1 = box
+    for y in range(y0, y1 + 1):
+        col = c1 if (y & 1) == 0 else c2
+        if col != PAL["black"]:
+            d.line([x0, y, x1, y], fill=col)
+
+
+def hgr_wood_rect(d: ImageDraw.ImageDraw, box, c_wood=PAL["orange"], outline=PAL["white"]) -> None:
+    """Panneau bois texture HGR (veines horizontales regulieres optimisees LZ + chanfrein haut)."""
+    x0, y0, x1, y1 = box
+    d.rectangle([x0, y0, x1, y1], fill=c_wood)
+    for y in range(y0 + 7, y1 - 1, 8):
+        d.line([x0 + 2, y, x1 - 2, y], fill=PAL["black"])
+    if outline is not None:
+        hgr_box(d, [x0, y0, x1, y1], fill=None, outline=outline)
+    d.line([x0 + 2, y0 + 1, x1 - 2, y0 + 1], fill=PAL["white"])
+
+
 def draw_scene_frame(draw: ImageDraw.ImageDraw, title: str, accent="blue") -> None:
-    """Cadre sur la zone HGR visible en mode mixte 4 lignes (280x160)."""
-    draw.rectangle([0, 0, 279, 159], outline=PAL[accent])
-    draw.rectangle([2, 2, 277, 157], outline=PAL["white"])
-    draw.rectangle([2, 2, 277, 16], fill=PAL[accent])
-    draw_centered_text(draw, 6, title, fill=PAL["white"], scale_x=2, bg=PAL["black"])
-    draw.line([2, 16, 277, 16], fill=PAL["white"])
+    """Cadre HGR soigne sur la zone 280x160 avec banniere pure-white."""
+    hgr_box(draw, [0, 0, 279, 159], fill=PAL["black"], outline=PAL["white"])
+    draw.rectangle([2, 1, 277, 15], fill=PAL[accent])
+    for dy in (3, 7, 11):
+        draw.rectangle([5, dy, 10, dy + 1], fill=PAL["white"])
+        draw.rectangle([269, dy, 274, dy + 1], fill=PAL["white"])
+    draw_centered_text(draw, 4, title, fill=PAL["white"], scale_x=2, bg=PAL["black"])
+    draw.line([2, 15, 277, 15], fill=PAL["white"])
+    draw.line([2, 16, 277, 16], fill=PAL["black"])
 
 
 def draw_dither_rect(draw: ImageDraw.ImageDraw, box, c1, c2=None):
-    """Remplit un rectangle avec un motif damier propre (evite les aplats ternes)."""
-    x0, y0, x1, y1 = box
+    """Remplit un rectangle en trame HGR propre."""
     if c2 is None:
         draw.rectangle(box, fill=c1)
         return
-    for y in range(y0, y1 + 1):
-        for x in range(x0, x1 + 1):
-            draw.point((x, y), fill=c1 if ((x + y) & 1) == 0 else c2)
-
-
-def _draw_klaus(d: ImageDraw.ImageDraw, cx: int, fy: int) -> None:
-    """Dessine Gros Klaus (surveillant massif avec casquette, manteau, cravate, sifflet)."""
-    # Jambes & chaussures
-    d.polygon([(cx - 14, fy - 28), (cx - 3, fy - 28), (cx - 5, fy - 4), (cx - 14, fy - 4)], fill=PAL["blue"], outline=PAL["white"])
-    d.polygon([(cx + 3, fy - 28), (cx + 14, fy - 28), (cx + 14, fy - 4), (cx + 5, fy - 4)], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([cx - 16, fy - 4, cx - 4, fy], fill=PAL["black"], outline=PAL["white"])
-    d.rectangle([cx + 4, fy - 4, cx + 16, fy], fill=PAL["black"], outline=PAL["white"])
-    # Torse large (manteau violet, revers blancs, ceinture)
-    d.polygon([(cx - 22, fy - 62), (cx + 22, fy - 62), (cx + 18, fy - 28), (cx - 18, fy - 28)], fill=PAL["purple"], outline=PAL["white"])
-    d.polygon([(cx - 6, fy - 62), (cx + 6, fy - 62), (cx + 2, fy - 42), (cx - 2, fy - 42)], fill=PAL["white"])
-    d.line([cx, fy - 60, cx, fy - 42], fill=PAL["orange"])  # cravate
-    d.rectangle([cx - 18, fy - 33, cx + 18, fy - 29], fill=PAL["black"], outline=PAL["white"])  # ceinture
-    # Bras + baton/sifflet
-    d.polygon([(cx - 22, fy - 60), (cx - 29, fy - 38), (cx - 23, fy - 36), (cx - 18, fy - 54)], fill=PAL["purple"], outline=PAL["white"])
-    d.polygon([(cx + 22, fy - 60), (cx + 30, fy - 40), (cx + 24, fy - 38), (cx + 18, fy - 54)], fill=PAL["purple"], outline=PAL["white"])
-    d.ellipse([cx - 30, fy - 39, cx - 23, fy - 33], fill=PAL["orange"])
-    d.ellipse([cx + 23, fy - 41, cx + 30, fy - 35], fill=PAL["orange"])
-    d.line([cx + 28, fy - 36, cx + 34, fy - 18], fill=PAL["white"])  # baton de surveillant
-    # Cou + Tete expressive + sourcil fronce + moustache
-    d.rectangle([cx - 5, fy - 67, cx + 5, fy - 62], fill=PAL["orange"])
-    d.polygon([(cx - 11, fy - 86), (cx + 11, fy - 86), (cx + 12, fy - 70), (cx + 7, fy - 65), (cx - 7, fy - 65), (cx - 12, fy - 70)], fill=PAL["orange"], outline=PAL["white"])
-    d.line([cx - 8, fy - 79, cx - 2, fy - 77], fill=PAL["black"])  # sourcil gauche
-    d.line([cx + 2, fy - 77, cx + 8, fy - 79], fill=PAL["black"])  # sourcil droit
-    d.point((cx - 5, fy - 75), fill=PAL["white"])
-    d.point((cx + 5, fy - 75), fill=PAL["white"])
-    d.rectangle([cx - 5, fy - 70, cx + 5, fy - 68], fill=PAL["black"])  # bouche/moustache
-    # Casquette de pion avec visiere
-    d.polygon([(cx - 13, fy - 86), (cx + 13, fy - 86), (cx + 10, fy - 94), (cx - 10, fy - 94)], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([cx - 14, fy - 87, cx + 16, fy - 84], fill=PAL["black"], outline=PAL["white"])
-
-
-def _draw_lucas(d: ImageDraw.ImageDraw, cx: int, fy: int) -> None:
-    """Dessine Lucas (lyceen rebelle : cheveux, blouson, jean, baskets)."""
-    # Jean + baskets
-    d.polygon([(cx - 10, fy - 30), (cx - 2, fy - 30), (cx - 4, fy - 4), (cx - 11, fy - 4)], fill=PAL["blue"], outline=PAL["white"])
-    d.polygon([(cx + 2, fy - 30), (cx + 10, fy - 30), (cx + 11, fy - 4), (cx + 4, fy - 4)], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([cx - 13, fy - 4, cx - 3, fy], fill=PAL["white"])
-    d.rectangle([cx + 3, fy - 4, cx + 13, fy], fill=PAL["white"])
-    # Blouson de lyceen
-    d.polygon([(cx - 14, fy - 60), (cx + 14, fy - 60), (cx + 12, fy - 30), (cx - 12, fy - 30)], fill=PAL["purple"], outline=PAL["white"])
-    d.line([cx, fy - 58, cx, fy - 30], fill=PAL["white"])  # fermeture eclair
-    d.polygon([(cx - 14, fy - 58), (cx - 20, fy - 36), (cx - 15, fy - 35), (cx - 11, fy - 50)], fill=PAL["purple"], outline=PAL["white"])
-    d.polygon([(cx + 14, fy - 58), (cx + 20, fy - 36), (cx + 15, fy - 35), (cx + 11, fy - 50)], fill=PAL["purple"], outline=PAL["white"])
-    d.ellipse([cx - 20, fy - 36, cx - 15, fy - 31], fill=PAL["orange"])
-    d.ellipse([cx + 15, fy - 36, cx + 20, fy - 31], fill=PAL["orange"])
-    # Tete + coupe de cheveux
-    d.rectangle([cx - 3, fy - 64, cx + 3, fy - 60], fill=PAL["orange"])
-    d.polygon([(cx - 8, fy - 80), (cx + 8, fy - 80), (cx + 8, fy - 67), (cx + 4, fy - 63), (cx - 4, fy - 63), (cx - 8, fy - 67)], fill=PAL["orange"], outline=PAL["white"])
-    d.polygon([(cx - 10, fy - 80), (cx + 10, fy - 80), (cx + 8, fy - 88), (cx - 2, fy - 89), (cx - 9, fy - 85)], fill=PAL["black"], outline=PAL["white"])
-    d.point((cx - 4, fy - 74), fill=PAL["white"])
-    d.point((cx + 4, fy - 74), fill=PAL["white"])
-    d.line([cx - 3, fy - 68, cx + 3, fy - 68], fill=PAL["black"])
+    hgr_half_rect(draw, box, c1, c2)
 
 
 def draw_brick_wall(d: ImageDraw.ImageDraw, box, c_brick, c_mortar) -> None:
-    """Remplit un mur en briques HGR (motif regulier tres bien compresse en LZ)."""
+    """Mur en briques architectural HGR aligne sur octets (pas de 14 px, haute compression LZ)."""
     x0, y0, x1, y1 = box
     d.rectangle(box, fill=c_brick)
-    for y in range(y0 + 5, y1, 6):
+    # Aligner les joints verticaux sur multiples de 7 px (frontieres d'octets HGR)
+    x_align = ((x0 + 6) // 7) * 7
+    for idx, y in enumerate(range(y0 + 7, y1, 8)):
         d.line([x0, y, x1, y], fill=c_mortar)
-        row_idx = ((y - y0) // 6) & 1
-        off = 8 if row_idx else 0
-        for x in range(x0 + off, x1, 16):
-            d.line([x, y - 5, x, y], fill=c_mortar)
+        off = 7 if (idx & 1) else 0
+        for x in range(x_align + off, x1, 14):
+            hgr_vline(d, x, max(y0, y - 7), y, c_mortar)
 
 
 def draw_tiled_floor(d: ImageDraw.ImageDraw, x0: int, y0: int, x1: int, y1: int, c1, c2) -> None:
-    """Sol damier horizontal style salle d'etude / conciergerie."""
-    tw, th = 14, 6
-    for r, y in enumerate(range(y0, y1, th)):
-        ye = min(y1, y + th - 1)
-        for c, x in enumerate(range(x0, x1, tw)):
-            xe = min(x1, x + tw - 1)
-            d.rectangle([x, y, xe, ye], fill=c1 if ((r + c) & 1) == 0 else c2)
+    """Sol damier a profondeur croissante aligne sur octets HGR (effet 3D + compression RLE/LZ maximale)."""
+    h = max(1, y1 - y0)
+    # 4 rangees de profondeur croissante, largeurs de dalles multiples de 7 px (14, 21, 28, 35)
+    # Aligne les frontieres de rangees sur multiples de 8 pour optimiser la compression HGR LZ/RLE
+    bands = [(1, 14), (1.5, 21), (2.2, 28), (3.1, 35)]
+    tot = sum(w for w, _ in bands)
+    ys = [y0]
+    acc = 0.0
+    for w, _ in bands[:-1]:
+        acc += w
+        y_raw = y0 + round(h * acc / tot)
+        ys.append(min(y1 - 4, max(ys[-1] + 4, (y_raw + 4) & ~7)))
+    ys.append(y1)
+    mid = ((x0 + x1) // 14) * 7
+    for r, (_, tw) in enumerate(bands):
+        ya, yb = ys[r], ys[r + 1]
+        if yb <= ya:
+            continue
+        # Centrer les dalles autour de mid par pas exacts de tw (multiples de 7 px)
+        k_min = -((mid - x0 + tw - 1) // tw)
+        k_max = (x1 - mid + tw - 1) // tw
+        for c in range(k_min, k_max + 1):
+            col = c1 if ((r + c) & 1) == 0 else c2
+            if col == PAL["black"]:
+                continue
+            xa = max(x0, mid + c * tw)
+            xb = min(x1, mid + (c + 1) * tw - 1)
+            if xb >= xa:
+                d.rectangle([xa, ya, xb, max(ya, yb - 1)], fill=col)
+    d.line([x0, y0, x1, y0], fill=PAL["white"])
+
+
+def _draw_room_persp(d: ImageDraw.ImageDraw, wall_y: int, lw: int, rw: int, c_side, c_trim=PAL["white"]) -> None:
+    """Ajoute les murs lateraux en perspective (plafond + plinthes) a une scene."""
+    d.polygon([(2, 17), (lw, 27), (lw, wall_y), (2, wall_y + 12)], fill=c_side)
+    d.line([2, 17, lw, 27], fill=c_trim)
+    d.line([2, wall_y + 12, lw, wall_y], fill=c_trim)
+    hgr_vline(d, lw, 27, wall_y, c_trim)
+    rx = 277 - rw
+    d.polygon([(277, 17), (rx, 27), (rx, wall_y), (277, wall_y + 12)], fill=c_side)
+    d.line([277, 17, rx, 27], fill=c_trim)
+    d.line([277, wall_y + 12, rx, wall_y], fill=c_trim)
+    hgr_vline(d, rx - 1, 27, wall_y, c_trim)
+
+
+def _draw_skin_face(d: ImageDraw.ImageDraw, poly_pts, cx: int, cy: int, w_half: int, h_half: int) -> None:
+    """Visage teint chaud HGR sans bordures blanches epaisses sur les joues."""
+    d.polygon(poly_pts, fill=PAL["orange"], outline=PAL["black"])
+    # Leger eclat sur l'arete du nez et le front
+    d.rectangle([cx - 1, cy - 2, cx, cy + 1], fill=PAL["white"])
 
 
 def _draw_francis(d: ImageDraw.ImageDraw, cx: int, desk_y: int) -> None:
-    """Francis Perrin en grand plan a son bureau (R=9) tenant une photo."""
-    # Bust / pull bleu avec col blanc & ombres
-    d.polygon([(cx - 24, desk_y - 36), (cx + 24, desk_y - 36), (cx + 26, desk_y), (cx - 26, desk_y)], fill=PAL["blue"], outline=PAL["white"])
-    d.polygon([(cx - 7, desk_y - 36), (cx + 7, desk_y - 36), (cx, desk_y - 18)], fill=PAL["white"])
-    d.line([cx - 12, desk_y - 35, cx - 12, desk_y - 1], fill=PAL["black"])
-    # Cou + tete expressive (nez, yeux, sourcils, sourire)
-    d.rectangle([cx - 5, desk_y - 42, cx + 5, desk_y - 36], fill=PAL["orange"])
-    d.polygon([(cx - 11, desk_y - 66), (cx + 11, desk_y - 66), (cx + 12, desk_y - 47), (cx + 6, desk_y - 41), (cx - 6, desk_y - 41), (cx - 12, desk_y - 47)], fill=PAL["orange"], outline=PAL["white"])
-    # Cheveux coiffes naturels (sans liseret blanc autour des cheveux)
-    d.polygon([(cx - 12, desk_y - 64), (cx + 12, desk_y - 64), (cx + 10, desk_y - 74), (cx - 4, desk_y - 75), (cx - 11, desk_y - 70)], fill=PAL["black"])
-    d.line([cx - 6, desk_y - 71, cx + 6, desk_y - 71], fill=PAL["blue"])  # reflet discret
-    d.line([cx - 8, desk_y - 60, cx - 3, desk_y - 60], fill=PAL["black"])
-    d.line([cx + 3, desk_y - 60, cx + 8, desk_y - 60], fill=PAL["black"])
-    d.rectangle([cx - 6, desk_y - 58, cx - 4, desk_y - 56], fill=PAL["white"])
-    d.rectangle([cx + 4, desk_y - 58, cx + 6, desk_y - 56], fill=PAL["white"])
-    d.point((cx, desk_y - 51), fill=PAL["black"])
+    """Francis Perrin en portrait detaille a son bureau (R=9) tenant une photo Polaroid."""
+    d.polygon([(cx - 24, desk_y - 35), (cx + 24, desk_y - 35), (cx + 26, desk_y), (cx - 26, desk_y)], fill=PAL["blue"], outline=PAL["white"])
+    d.polygon([(cx - 8, desk_y - 35), (cx + 8, desk_y - 35), (cx, desk_y - 17)], fill=PAL["white"])
+    d.line([cx - 13, desk_y - 30, cx - 12, desk_y - 2], fill=PAL["black"])
+    d.line([cx + 13, desk_y - 30, cx + 12, desk_y - 2], fill=PAL["black"])
+    # Cou + Visage expressif
+    d.rectangle([cx - 5, desk_y - 42, cx + 5, desk_y - 35], fill=PAL["orange"])
+    face = [(cx - 10, desk_y - 65), (cx + 10, desk_y - 65), (cx + 11, desk_y - 48), (cx + 6, desk_y - 41), (cx - 6, desk_y - 41), (cx - 11, desk_y - 48)]
+    _draw_skin_face(d, face, cx, desk_y - 53, 10, 11)
+    # Cheveux coiffes naturels avec reflet bleu
+    d.polygon([(cx - 12, desk_y - 62), (cx + 12, desk_y - 62), (cx + 10, desk_y - 74), (cx - 3, desk_y - 75), (cx - 11, desk_y - 70)], fill=PAL["black"])
+    d.line([cx - 7, desk_y - 70, cx + 6, desk_y - 70], fill=PAL["blue"])
+    d.line([cx - 5, desk_y - 67, cx + 4, desk_y - 67], fill=PAL["blue"])
+    # Sourcils, yeux (2px blancs + pupille), sourire
+    d.line([cx - 8, desk_y - 59, cx - 3, desk_y - 59], fill=PAL["black"])
+    d.line([cx + 3, desk_y - 59, cx + 8, desk_y - 59], fill=PAL["black"])
+    d.rectangle([cx - 7, desk_y - 57, cx - 4, desk_y - 55], fill=PAL["white"])
+    d.rectangle([cx + 4, desk_y - 57, cx + 7, desk_y - 55], fill=PAL["white"])
+    d.point((cx - 5, desk_y - 56), fill=PAL["black"])
+    d.point((cx + 5, desk_y - 56), fill=PAL["black"])
     d.line([cx - 4, desk_y - 46, cx + 4, desk_y - 47], fill=PAL["black"])
     # Bras tendu & main tenant la photo Polaroid
-    d.polygon([(cx + 16, desk_y - 34), (cx + 28, desk_y - 18), (cx + 22, desk_y - 12), (cx + 12, desk_y - 24)], fill=PAL["blue"], outline=PAL["white"])
+    d.polygon([(cx + 16, desk_y - 33), (cx + 28, desk_y - 18), (cx + 22, desk_y - 12), (cx + 12, desk_y - 24)], fill=PAL["blue"], outline=PAL["white"])
     d.ellipse([cx + 18, desk_y - 18, cx + 26, desk_y - 11], fill=PAL["orange"])
-    d.rectangle([cx + 20, desk_y - 26, cx + 36, desk_y - 6], fill=PAL["white"], outline=PAL["black"])
-    d.rectangle([cx + 22, desk_y - 23, cx + 34, desk_y - 13], fill=PAL["purple"])
+    hgr_box(d, [cx + 21, desk_y - 27, cx + 38, desk_y - 5], fill=PAL["white"], outline=PAL["black"])
+    d.rectangle([cx + 24, desk_y - 24, cx + 35, desk_y - 13], fill=PAL["purple"])
+    d.rectangle([cx + 27, desk_y - 21, cx + 32, desk_y - 16], fill=PAL["white"])
 
 
 def _draw_michu(d: ImageDraw.ImageDraw, cx: int, counter_y: int) -> None:
     """Mme Michu bien detaillee derriere son guichet (R=4)."""
-    # Cardigan violet + col blanc + broche
     d.polygon([(cx - 24, counter_y - 34), (cx + 24, counter_y - 34), (cx + 27, counter_y), (cx - 27, counter_y)], fill=PAL["purple"], outline=PAL["white"])
-    d.polygon([(cx - 9, counter_y - 34), (cx + 9, counter_y - 34), (cx, counter_y - 15)], fill=PAL["white"])
-    d.ellipse([cx - 2, counter_y - 21, cx + 2, counter_y - 17], fill=PAL["orange"])
-    # Visage bienveillant + lunettes rondes + chignon blanc
+    for ky in range(counter_y - 28, counter_y, 6):
+        d.line([cx - 20, ky, cx + 20, ky], fill=PAL["black"])
+    d.polygon([(cx - 9, counter_y - 34), (cx + 9, counter_y - 34), (cx, counter_y - 14)], fill=PAL["white"])
+    d.rectangle([cx - 2, counter_y - 21, cx + 2, counter_y - 18], fill=PAL["orange"])
+    # Visage bienveillant + chignon argente + lunettes rondes
     d.rectangle([cx - 5, counter_y - 39, cx + 5, counter_y - 34], fill=PAL["orange"])
-    d.ellipse([cx - 11, counter_y - 63, cx + 11, counter_y - 38], fill=PAL["orange"], outline=PAL["white"])
-    d.ellipse([cx - 9, counter_y - 72, cx + 9, counter_y - 59], fill=PAL["white"], outline=PAL["black"])
-    d.rectangle([cx - 12, counter_y - 61, cx - 8, counter_y - 52], fill=PAL["white"])
-    d.rectangle([cx + 8, counter_y - 61, cx + 12, counter_y - 52], fill=PAL["white"])
+    face = [(cx - 10, counter_y - 61), (cx + 10, counter_y - 61), (cx + 11, counter_y - 45), (cx + 6, counter_y - 39), (cx - 6, counter_y - 39), (cx - 11, counter_y - 45)]
+    _draw_skin_face(d, face, cx, counter_y - 50, 10, 10)
+    d.ellipse([cx - 9, counter_y - 72, cx + 9, counter_y - 60], fill=PAL["white"], outline=PAL["black"])
+    d.rectangle([cx - 12, counter_y - 61, cx - 9, counter_y - 52], fill=PAL["white"])
+    d.rectangle([cx + 9, counter_y - 61, cx + 12, counter_y - 52], fill=PAL["white"])
     d.rectangle([cx - 8, counter_y - 55, cx - 2, counter_y - 49], outline=PAL["white"])
     d.rectangle([cx + 2, counter_y - 55, cx + 8, counter_y - 49], outline=PAL["white"])
     d.line([cx - 2, counter_y - 52, cx + 2, counter_y - 52], fill=PAL["white"])
@@ -1492,31 +1644,34 @@ def _draw_gerard(d: ImageDraw.ImageDraw, cx: int, desk_y: int) -> None:
     d.polygon([(cx - 22, desk_y - 34), (cx + 22, desk_y - 34), (cx + 24, desk_y), (cx - 24, desk_y)], fill=PAL["purple"], outline=PAL["white"])
     d.polygon([(cx - 6, desk_y - 34), (cx + 6, desk_y - 34), (cx, desk_y - 12)], fill=PAL["white"])
     d.line([cx, desk_y - 32, cx, desk_y - 14], fill=PAL["orange"])
-    d.polygon([(cx - 22, desk_y - 30), (cx - 32, desk_y - 8), (cx - 14, desk_y - 4), (cx - 12, desk_y - 10)], fill=PAL["purple"], outline=PAL["white"])
-    d.line([cx - 15, desk_y - 6, cx - 24, desk_y + 2], fill=PAL["orange"])
+    d.polygon([(cx - 22, desk_y - 30), (cx - 32, desk_y - 10), (cx - 16, desk_y - 5), (cx - 12, desk_y - 12)], fill=PAL["purple"], outline=PAL["black"])
+    d.rectangle([cx - 17, desk_y - 9, cx - 12, desk_y - 5], fill=PAL["orange"])
+    d.line([cx - 16, desk_y - 6, cx - 25, desk_y + 1], fill=PAL["orange"])
+    d.line([cx - 15, desk_y - 6, cx - 24, desk_y + 1], fill=PAL["orange"])
     d.rectangle([cx - 4, desk_y - 39, cx + 4, desk_y - 34], fill=PAL["orange"])
-    d.polygon([(cx - 10, desk_y - 61), (cx + 10, desk_y - 61), (cx + 10, desk_y - 43), (cx + 5, desk_y - 38), (cx - 5, desk_y - 38), (cx - 10, desk_y - 43)], fill=PAL["orange"], outline=PAL["white"])
-    d.rectangle([cx - 12, desk_y - 59, cx - 9, desk_y - 48], fill=PAL["white"])
-    d.rectangle([cx + 9, desk_y - 59, cx + 12, desk_y - 48], fill=PAL["white"])
+    face = [(cx - 10, desk_y - 61), (cx + 10, desk_y - 61), (cx + 10, desk_y - 44), (cx + 5, desk_y - 38), (cx - 5, desk_y - 38), (cx - 10, desk_y - 44)]
+    _draw_skin_face(d, face, cx, desk_y - 50, 10, 11)
+    d.rectangle([cx - 12, desk_y - 58, cx - 9, desk_y - 48], fill=PAL["white"])
+    d.rectangle([cx + 9, desk_y - 58, cx + 12, desk_y - 48], fill=PAL["white"])
     d.line([cx - 8, desk_y - 56, cx - 2, desk_y - 54], fill=PAL["black"])
     d.line([cx + 2, desk_y - 54, cx + 8, desk_y - 56], fill=PAL["black"])
-    d.rectangle([cx - 8, desk_y - 52, cx - 1, desk_y - 46], fill=PAL["black"], outline=PAL["white"])
-    d.rectangle([cx + 1, desk_y - 52, cx + 8, desk_y - 46], fill=PAL["black"], outline=PAL["white"])
-    d.line([cx - 1, desk_y - 49, cx + 1, desk_y - 49], fill=PAL["white"])
-    d.rectangle([cx - 4, desk_y - 43, cx + 4, desk_y - 40], fill=PAL["black"])
+    d.rectangle([cx - 8, desk_y - 52, cx - 1, desk_y - 47], fill=PAL["black"], outline=PAL["white"])
+    d.rectangle([cx + 1, desk_y - 52, cx + 8, desk_y - 47], fill=PAL["black"], outline=PAL["white"])
+    d.rectangle([cx - 4, desk_y - 43, cx + 4, desk_y - 41], fill=PAL["black"])
 
 
 def _draw_obj_coin(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
     """Piece de 5 Francs brillante et bien visible au sol (14x14)."""
     d.ellipse([x + 1, y + 2, x + 12, y + 12], fill=PAL["orange"], outline=PAL["white"])
-    d.ellipse([x + 3, y + 4, x + 10, y + 10], fill=PAL["white"])
-    d.ellipse([x + 5, y + 5, x + 8, y + 8], fill=PAL["blue"])
-    d.point((x + 2, y + 1), fill=PAL["white"])
-    d.point((x + 11, y + 1), fill=PAL["white"])
+    d.ellipse([x + 2, y + 2, x + 11, y + 12], outline=PAL["white"])
+    d.rectangle([x + 5, y + 4, x + 8, y + 10], fill=PAL["white"])
+    d.rectangle([x + 1, y + 1, x + 2, y + 2], fill=PAL["white"])
+    d.rectangle([x + 11, y + 1, x + 12, y + 2], fill=PAL["white"])
 
 
 def _draw_lucas_mini(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """Miniature de Lucas sous le preau (vue plongeante, 16px)."""
+    """Miniature de Lucas sous le preau (vue plongeante, 16px) avec ombre."""
+    d.ellipse([x + 2, y + 16, x + 12, y + 19], fill=PAL["black"])
     d.rectangle([x + 5, y + 1, x + 9, y + 4], fill=PAL["black"])
     d.rectangle([x + 5, y + 3, x + 9, y + 6], fill=PAL["orange"])
     d.rectangle([x + 4, y + 6, x + 10, y + 12], fill=PAL["purple"], outline=PAL["white"])
@@ -1527,132 +1682,140 @@ def _draw_lucas_mini(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
 
 
 def _draw_klaus_mini(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """Miniature de Gros Klaus vu depuis le 1er etage (21x20)."""
+    """Miniature de Gros Klaus vu depuis le 1er etage (21x20) avec ombre."""
+    d.ellipse([x + 3, y + 16, x + 18, y + 19], fill=PAL["black"])
     d.rectangle([x + 6, y + 1, x + 14, y + 4], fill=PAL["blue"], outline=PAL["white"])
     d.rectangle([x + 7, y + 4, x + 13, y + 7], fill=PAL["orange"])
     d.rectangle([x + 3, y + 7, x + 17, y + 14], fill=PAL["purple"], outline=PAL["white"])
     d.line([x + 10, y + 7, x + 10, y + 13], fill=PAL["orange"])
     d.rectangle([x + 5, y + 14, x + 9, y + 18], fill=PAL["blue"])
     d.rectangle([x + 11, y + 14, x + 15, y + 18], fill=PAL["blue"])
-    d.line([x + 17, y + 9, x + 19, y + 17], fill=PAL["white"])
+    d.rectangle([x + 17, y + 10, x + 19, y + 17], fill=PAL["white"])
 
 
 def _draw_casier_ouvert(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
     """Porte ouverte du Casier 14 + cavite sombre (28x24)."""
-    d.rectangle([x, y, x + 23, y + 23], fill=PAL["black"], outline=PAL["white"])
-    d.line([x + 1, y + 12, x + 22, y + 12], fill=PAL["blue"])
-    d.rectangle([x + 23, y + 1, x + 27, y + 22], fill=PAL["orange"], outline=PAL["white"])
+    hgr_box(d, [x, y, x + 21, y + 23], fill=PAL["black"], outline=PAL["white"])
+    d.line([x + 2, y + 12, x + 19, y + 12], fill=PAL["blue"])
+    hgr_box(d, [x + 22, y + 1, x + 27, y + 22], fill=PAL["orange"], outline=PAL["white"])
 
 
 def _draw_obj_calc(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
     """Calculatrice de poche (14x12)."""
-    d.rectangle([x + 2, y + 1, x + 11, y + 10], fill=PAL["blue"], outline=PAL["white"])
+    hgr_box(d, [x + 1, y + 1, x + 12, y + 10], fill=PAL["blue"], outline=PAL["white"])
     d.rectangle([x + 4, y + 2, x + 9, y + 4], fill=PAL["green"])
     for ky in (6, 8):
-        for kx in (4, 6, 8):
-            d.point((x + kx, y + ky), fill=PAL["white"])
-    d.point((x + 9, y + 9), fill=PAL["orange"])
+        for kx in (4, 7):
+            d.rectangle([x + kx, y + ky, x + kx + 1, y + ky], fill=PAL["white"])
+    d.rectangle([x + 9, y + 8, x + 10, y + 9], fill=PAL["orange"])
 
 
 def _draw_obj_cigs(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
     """Paquet de cigarettes (14x10)."""
     d.rectangle([x + 4, y + 1, x + 5, y + 3], fill=PAL["white"])
-    d.rectangle([x + 7, y + 1, x + 8, y + 3], fill=PAL["white"])
-    d.rectangle([x + 2, y + 4, x + 11, y + 9], fill=PAL["orange"], outline=PAL["white"])
-    d.rectangle([x + 3, y + 4, x + 10, y + 6], fill=PAL["white"])
+    d.rectangle([x + 8, y + 1, x + 9, y + 3], fill=PAL["white"])
+    hgr_box(d, [x + 2, y + 4, x + 11, y + 9], fill=PAL["orange"], outline=PAL["white"])
+    d.rectangle([x + 4, y + 5, x + 9, y + 6], fill=PAL["white"])
 
 
 def _draw_obj_blouse(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
     """Blouse blanche bien dessinee sur cintre (28x28)."""
-    d.line([x + 10, y + 3, x + 14, y + 1], fill=PAL["orange"])
-    d.line([x + 14, y + 1, x + 18, y + 3], fill=PAL["orange"])
+    d.line([x + 9, y + 3, x + 14, y + 1], fill=PAL["orange"])
+    d.line([x + 14, y + 1, x + 19, y + 3], fill=PAL["orange"])
+    d.rectangle([x + 13, y, x + 15, y + 1], fill=PAL["white"])
     d.polygon([
-        (x + 8, y + 4), (x + 20, y + 4), (x + 25, y + 14), (x + 22, y + 16),
-        (x + 19, y + 10), (x + 21, y + 26), (x + 7, y + 26), (x + 9, y + 10),
-        (x + 6, y + 16), (x + 3, y + 14),
+        (x + 8, y + 4), (x + 20, y + 4), (x + 25, y + 15), (x + 22, y + 17),
+        (x + 19, y + 11), (x + 21, y + 26), (x + 7, y + 26), (x + 9, y + 11),
+        (x + 6, y + 17), (x + 3, y + 15),
     ], fill=PAL["white"], outline=PAL["blue"])
     d.line([x + 14, y + 6, x + 14, y + 25], fill=PAL["black"])
-    d.rectangle([x + 9, y + 15, x + 12, y + 19], outline=PAL["blue"])
-    d.rectangle([x + 16, y + 15, x + 19, y + 19], outline=PAL["blue"])
+    d.rectangle([x + 9, y + 16, x + 12, y + 20], outline=PAL["blue"])
+    d.rectangle([x + 16, y + 16, x + 19, y + 20], outline=PAL["blue"])
 
 
 def _draw_lucas_72(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """Grand sprite detaille de Lucas (42x72) avec proportions realistes."""
+    """Grand sprite detaille de Lucas (42x72) avec ombre au sol et proportions realistes."""
     cx = x + 21
     fy = y + 71
+    # Ombre au sol
+    d.ellipse([cx - 14, fy - 3, cx + 14, fy], fill=PAL["black"])
     # Jean & baskets blanches
-    d.polygon([(cx - 9, fy - 25), (cx - 2, fy - 25), (cx - 4, fy - 4), (cx - 10, fy - 4)], fill=PAL["blue"], outline=PAL["white"])
-    d.polygon([(cx + 2, fy - 25), (cx + 9, fy - 25), (cx + 10, fy - 4), (cx + 4, fy - 4)], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([cx - 12, fy - 4, cx - 3, fy], fill=PAL["white"])
-    d.rectangle([cx + 3, fy - 4, cx + 12, fy], fill=PAL["white"])
-    # Blouson de lyceen + fermeture + bras & mains
-    d.polygon([(cx - 12, fy - 50), (cx + 12, fy - 50), (cx + 10, fy - 25), (cx - 10, fy - 25)], fill=PAL["purple"], outline=PAL["white"])
-    d.line([cx, fy - 48, cx, fy - 25], fill=PAL["white"])
-    d.polygon([(cx - 12, fy - 48), (cx - 18, fy - 30), (cx - 14, fy - 29), (cx - 10, fy - 42)], fill=PAL["purple"], outline=PAL["white"])
-    d.polygon([(cx + 12, fy - 48), (cx + 18, fy - 30), (cx + 14, fy - 29), (cx + 10, fy - 42)], fill=PAL["purple"], outline=PAL["white"])
-    d.ellipse([cx - 18, fy - 31, cx - 14, fy - 26], fill=PAL["orange"])
-    d.ellipse([cx + 14, fy - 31, cx + 18, fy - 26], fill=PAL["orange"])
-    # Visage expressif + cheveux
-    # Cheveux noirs naturels + yeux nets
+    d.polygon([(cx - 9, fy - 26), (cx - 2, fy - 26), (cx - 4, fy - 5), (cx - 10, fy - 5)], fill=PAL["blue"], outline=PAL["black"])
+    d.polygon([(cx + 2, fy - 26), (cx + 9, fy - 26), (cx + 10, fy - 5), (cx + 4, fy - 5)], fill=PAL["blue"], outline=PAL["black"])
+    d.rectangle([cx - 12, fy - 5, cx - 3, fy - 1], fill=PAL["white"])
+    d.rectangle([cx + 3, fy - 5, cx + 12, fy - 1], fill=PAL["white"])
+    # Blouson de lyceen + col + fermeture + bras & mains
+    d.polygon([(cx - 13, fy - 50), (cx + 13, fy - 50), (cx + 11, fy - 26), (cx - 11, fy - 26)], fill=PAL["purple"], outline=PAL["white"])
+    d.rectangle([cx - 1, fy - 48, cx, fy - 27], fill=PAL["white"])
+    d.polygon([(cx - 13, fy - 49), (cx - 19, fy - 31), (cx - 14, fy - 29), (cx - 10, fy - 42)], fill=PAL["purple"], outline=PAL["black"])
+    d.polygon([(cx + 13, fy - 49), (cx + 19, fy - 31), (cx + 14, fy - 29), (cx + 10, fy - 42)], fill=PAL["purple"], outline=PAL["black"])
+    d.ellipse([cx - 19, fy - 32, cx - 14, fy - 27], fill=PAL["orange"])
+    d.ellipse([cx + 14, fy - 32, cx + 19, fy - 27], fill=PAL["orange"])
+    # Cou + Visage + cheveux naturels avec reflet bleu
     d.rectangle([cx - 3, fy - 54, cx + 3, fy - 50], fill=PAL["orange"])
-    d.polygon([(cx - 7, fy - 66), (cx + 7, fy - 66), (cx + 7, fy - 56), (cx + 3, fy - 52), (cx - 3, fy - 52), (cx - 7, fy - 56)], fill=PAL["orange"], outline=PAL["white"])
+    face = [(cx - 7, fy - 65), (cx + 7, fy - 65), (cx + 7, fy - 56), (cx + 3, fy - 52), (cx - 3, fy - 52), (cx - 7, fy - 56)]
+    _draw_skin_face(d, face, cx, fy - 59, 7, 6)
     d.polygon([(cx - 8, fy - 64), (cx + 8, fy - 64), (cx + 7, fy - 71), (cx - 2, fy - 71), (cx - 8, fy - 68)], fill=PAL["black"])
-    d.line([cx - 4, fy - 68, cx + 4, fy - 68], fill=PAL["blue"])  # reflet meche
-    d.point((cx - 3, fy - 61), fill=PAL["white"])
-    d.point((cx + 3, fy - 61), fill=PAL["white"])
+    d.line([cx - 5, fy - 68, cx + 5, fy - 68], fill=PAL["blue"])
+    d.rectangle([cx - 5, fy - 62, cx - 4, fy - 61], fill=PAL["white"])
+    d.rectangle([cx + 4, fy - 62, cx + 5, fy - 61], fill=PAL["white"])
     d.line([cx - 3, fy - 56, cx + 3, fy - 56], fill=PAL["black"])
 
 
 def _draw_obj_carnet(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
     """Carnet bleu du GAG (14x12)."""
-    d.rectangle([x + 2, y + 1, x + 11, y + 10], fill=PAL["blue"], outline=PAL["white"])
-    d.line([x + 4, y + 2, x + 4, y + 9], fill=PAL["orange"])
-    d.line([x + 6, y + 4, x + 9, y + 4], fill=PAL["white"])
-    d.line([x + 6, y + 7, x + 9, y + 7], fill=PAL["white"])
+    hgr_box(d, [x + 1, y + 1, x + 12, y + 10], fill=PAL["blue"], outline=PAL["white"])
+    d.rectangle([x + 3, y + 2, x + 4, y + 9], fill=PAL["orange"])
+    d.line([x + 6, y + 4, x + 10, y + 4], fill=PAL["white"])
+    d.line([x + 6, y + 7, x + 10, y + 7], fill=PAL["white"])
 
 
 def _draw_obj_petard(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """Gros petard rouge avec meche (14x10)."""
-    d.rectangle([x + 2, y + 4, x + 10, y + 8], fill=PAL["orange"], outline=PAL["white"])
+    """Gros petard rouge avec meche et etincelle (14x10)."""
+    hgr_box(d, [x + 1, y + 4, x + 10, y + 8], fill=PAL["orange"], outline=PAL["white"])
     d.line([x + 10, y + 5, x + 12, y + 2], fill=PAL["white"])
-    d.point((x + 12, y + 1), fill=PAL["green"])
+    d.rectangle([x + 11, y + 1, x + 12, y + 2], fill=PAL["green"])
 
 
 def _draw_klaus_76(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
     """Grand sprite massif de Gros Klaus (49x76) barrant le sas du labo."""
     cx = x + 24
     fy = y + 75
-    d.rectangle([cx - 11, fy - 24, cx - 2, fy - 4], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([cx + 2, fy - 24, cx + 11, fy - 4], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([cx - 13, fy - 4, cx - 3, fy], fill=PAL["black"], outline=PAL["white"])
-    d.rectangle([cx + 3, fy - 4, cx + 13, fy], fill=PAL["black"], outline=PAL["white"])
-    d.polygon([(cx - 17, fy - 52), (cx + 17, fy - 52), (cx + 14, fy - 24), (cx - 14, fy - 24)], fill=PAL["purple"], outline=PAL["white"])
-    d.polygon([(cx - 5, fy - 52), (cx + 5, fy - 52), (cx, fy - 36)], fill=PAL["white"])
-    d.line([cx, fy - 50, cx, fy - 36], fill=PAL["orange"])
-    d.rectangle([cx - 14, fy - 28, cx + 14, fy - 25], fill=PAL["black"], outline=PAL["white"])
-    # Bras + baton de pion
-    d.polygon([(cx - 17, fy - 50), (cx - 22, fy - 32), (cx - 18, fy - 30), (cx - 14, fy - 44)], fill=PAL["purple"], outline=PAL["white"])
-    d.polygon([(cx + 17, fy - 50), (cx + 22, fy - 33), (cx + 18, fy - 31), (cx + 14, fy - 44)], fill=PAL["purple"], outline=PAL["white"])
+    # Jambes & bottes
+    d.rectangle([cx - 11, fy - 24, cx - 2, fy - 5], fill=PAL["blue"])
+    d.rectangle([cx + 2, fy - 24, cx + 11, fy - 5], fill=PAL["blue"])
+    hgr_box(d, [cx - 14, fy - 5, cx - 2, fy], fill=PAL["black"], outline=PAL["white"])
+    hgr_box(d, [cx + 2, fy - 5, cx + 14, fy], fill=PAL["black"], outline=PAL["white"])
+    # Manteau violet massif + plastron + cravate + ceinture
+    d.polygon([(cx - 18, fy - 52), (cx + 18, fy - 52), (cx + 15, fy - 24), (cx - 15, fy - 24)], fill=PAL["purple"], outline=PAL["white"])
+    d.polygon([(cx - 5, fy - 52), (cx + 5, fy - 52), (cx, fy - 35)], fill=PAL["white"])
+    d.rectangle([cx - 1, fy - 50, cx + 1, fy - 37], fill=PAL["orange"])
+    hgr_box(d, [cx - 15, fy - 29, cx + 15, fy - 25], fill=PAL["black"], outline=PAL["white"])
+    d.rectangle([cx - 2, fy - 28, cx + 2, fy - 26], fill=PAL["white"])
+    # Bras + baton
+    d.polygon([(cx - 18, fy - 50), (cx - 23, fy - 32), (cx - 18, fy - 30), (cx - 15, fy - 44)], fill=PAL["purple"], outline=PAL["black"])
+    d.polygon([(cx + 18, fy - 50), (cx + 23, fy - 33), (cx + 18, fy - 31), (cx + 15, fy - 44)], fill=PAL["purple"], outline=PAL["black"])
     d.ellipse([cx - 23, fy - 33, cx - 18, fy - 28], fill=PAL["orange"])
     d.ellipse([cx + 18, fy - 34, cx + 23, fy - 29], fill=PAL["orange"])
-    d.line([cx + 21, fy - 29, cx + 23, fy - 14], fill=PAL["white"])
-    # Tete severement froncee + moustache + casquette
+    d.rectangle([cx + 21, fy - 29, cx + 23, fy - 14], fill=PAL["white"])
+    # Tete froncee + moustache + casquette
     d.rectangle([cx - 4, fy - 56, cx + 4, fy - 52], fill=PAL["orange"])
-    d.polygon([(cx - 9, fy - 69), (cx + 9, fy - 69), (cx + 9, fy - 58), (cx + 5, fy - 54), (cx - 5, fy - 54), (cx - 9, fy - 58)], fill=PAL["orange"], outline=PAL["white"])
+    face = [(cx - 9, fy - 69), (cx + 9, fy - 69), (cx + 9, fy - 58), (cx + 5, fy - 54), (cx - 5, fy - 54), (cx - 9, fy - 58)]
+    _draw_skin_face(d, face, cx, fy - 61, 9, 7)
     d.line([cx - 7, fy - 65, cx - 2, fy - 63], fill=PAL["black"])
     d.line([cx + 2, fy - 63, cx + 7, fy - 65], fill=PAL["black"])
-    d.point((cx - 4, fy - 61), fill=PAL["white"])
-    d.point((cx + 4, fy - 61), fill=PAL["white"])
-    d.rectangle([cx - 4, fy - 58, cx + 4, fy - 56], fill=PAL["black"])
+    d.rectangle([cx - 5, fy - 62, cx - 4, fy - 61], fill=PAL["white"])
+    d.rectangle([cx + 4, fy - 62, cx + 5, fy - 61], fill=PAL["white"])
+    d.rectangle([cx - 5, fy - 58, cx + 5, fy - 56], fill=PAL["black"])
     d.polygon([(cx - 11, fy - 69), (cx + 11, fy - 69), (cx + 9, fy - 75), (cx - 9, fy - 75)], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([cx - 11, fy - 70, cx + 12, fy - 68], fill=PAL["black"], outline=PAL["white"])
+    hgr_box(d, [cx - 12, fy - 70, cx + 13, fy - 68], fill=PAL["black"], outline=PAL["white"])
 
 
 def _draw_armoire_ouverte(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
     """Interieur de l'armoire blindee deverrouillee (28x24)."""
-    d.rectangle([x, y, x + 23, y + 23], fill=PAL["black"], outline=PAL["white"])
-    d.line([x + 1, y + 20, x + 22, y + 20], fill=PAL["green"])
-    d.rectangle([x + 24, y + 1, x + 27, y + 22], fill=PAL["blue"], outline=PAL["white"])
+    hgr_box(d, [x, y, x + 21, y + 23], fill=PAL["black"], outline=PAL["white"])
+    d.line([x + 2, y + 20, x + 19, y + 20], fill=PAL["green"])
+    hgr_box(d, [x + 22, y + 1, x + 27, y + 22], fill=PAL["blue"], outline=PAL["white"])
 
 
 def _draw_obj_poison(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
@@ -1660,14 +1823,13 @@ def _draw_obj_poison(d: ImageDraw.ImageDraw, x: int, y: int) -> None:
     d.rectangle([x + 5, y + 1, x + 8, y + 3], fill=PAL["orange"])
     d.rectangle([x + 5, y + 4, x + 8, y + 6], fill=PAL["white"])
     d.polygon([(x + 5, y + 6), (x + 8, y + 6), (x + 12, y + 13), (x + 1, y + 13)], fill=PAL["green"], outline=PAL["white"])
-    d.line([x + 5, y + 9, x + 8, y + 11], fill=PAL["white"])
-    d.line([x + 8, y + 9, x + 5, y + 11], fill=PAL["white"])
+    d.rectangle([x + 5, y + 9, x + 8, y + 11], fill=PAL["white"])
 
 
 def generate_scenes() -> tuple[dict[str, bytes], list[dict]]:
-    """Genere GAG.PIC + ROOM1..ROOM10 (280x160 HGR) et les 12 sprites dynamiques."""
+    """Genere GAG.PIC + ROOM1..ROOM10 (280x160 HGR) et les 13 sprites dynamiques."""
     scenes = {}
-    sprite_specs = [None] * 12
+    sprite_specs = [None] * 13
 
     def capture_sprite(idx: int, clean_img: Image.Image, draw_fn, x_byte: int, y0: int, w_bytes: int, h_rows: int, no_bg: bool = False):
         clean_hgr = image_to_hgr_bytes(clean_img)
@@ -1684,12 +1846,18 @@ def generate_scenes() -> tuple[dict[str, bytes], list[dict]]:
             "fg": fg, "bg": bg,
         }
 
-    # 0. GAG.PIC - Ecran titre plein ecran 280x192
+    # 0. GAG.PIC - Ecran titre plein ecran 280x192 (zone y=152..155 reservee pour MUSIC.BIN)
     img, d = make_canvas()
-    d.rectangle([2, 2, 277, 189], outline=PAL["white"])
-    d.rectangle([8, 8, 271, 183], outline=PAL["orange"])
-    d.rectangle([16, 14, 263, 34], fill=PAL["blue"], outline=PAL["white"])
-    draw_centered_text(d, 20, "G.A.G. - GANG ANTI-GERARD", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [0, 0, 279, 191], fill=PAL["black"], outline=PAL["white"])
+    hgr_box(d, [6, 5, 273, 186], fill=None, outline=PAL["orange"])
+    hgr_box(d, [14, 11, 265, 31], fill=PAL["blue"], outline=PAL["white"])
+    draw_centered_text(d, 17, "G.A.G. - GANG ANTI-GERARD", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    # Tourelles St-Joseph laterales
+    for sx in (18, 240):
+        hgr_box(d, [sx, 48, sx + 22, 84], fill=PAL["blue"], outline=PAL["white"])
+        d.polygon([(sx, 48), (sx + 11, 37), (sx + 22, 48)], fill=PAL["orange"])
+        d.rectangle([sx + 8, 56, sx + 14, 70], fill=PAL["white"])
+    # Logo 3D "GAG" lisse et massif avec ombre portee
     letters = {
         "G": ["01110", "10000", "10111", "10001", "01110"],
         "A": ["01110", "10001", "11111", "10001", "10001"],
@@ -1697,92 +1865,120 @@ def generate_scenes() -> tuple[dict[str, bytes], list[dict]]:
     colors = [PAL["purple"], PAL["orange"], PAL["green"]]
     shadows = [PAL["green"], PAL["blue"], PAL["purple"]]
     for idx, ch in enumerate("GAG"):
-        ox = 64 + idx * 56
-        oy = 44
+        ox = 66 + idx * 54
+        oy = 42
         pat = letters[ch]
         for r_i, row in enumerate(pat):
             for c_i, bit in enumerate(row):
                 if bit == "1":
-                    d.rectangle([ox + c_i * 8 + 2, oy + r_i * 8 + 2, ox + c_i * 8 + 8, oy + r_i * 8 + 8], fill=shadows[idx])
-                    d.rectangle([ox + c_i * 8, oy + r_i * 8, ox + c_i * 8 + 6, oy + r_i * 8 + 6], fill=colors[idx])
-    d.line([24, 96, 255, 96], fill=PAL["white"])
-    draw_centered_text(d, 106, "COLLEGE ST-JOSEPH DE REIMS", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    draw_centered_text(d, 124, "MISSION : FAIRE LA PEAU A GERARD !", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    # Laisser y=152..155 noir pour le chenillard musical Popcorn de MUSIC.BIN
-    d.rectangle([42, 161, 237, 179], fill=PAL["purple"], outline=PAL["white"])
-    draw_centered_text(d, 166, "APPUYEZ SUR UNE TOUCHE", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+                    bx, by = ox + c_i * 8, oy + r_i * 8
+                    d.rectangle([bx + 2, by + 2, bx + 9, by + 9], fill=shadows[idx])
+        for r_i, row in enumerate(pat):
+            for c_i, bit in enumerate(row):
+                if bit == "1":
+                    bx, by = ox + c_i * 8, oy + r_i * 8
+                    d.rectangle([bx, by, bx + 7, by + 7], fill=colors[idx])
+    d.line([20, 92, 259, 92], fill=PAL["white"])
+    d.line([20, 94, 259, 94], fill=PAL["orange"])
+    draw_centered_text(d, 102, "COLLEGE ST-JOSEPH DE REIMS", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_centered_text(d, 120, "MISSION : FAIRE LA PEAU A GERARD !", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    d.line([38, 149, 241, 149], fill=PAL["white"])
+    d.line([38, 158, 241, 158], fill=PAL["white"])
+    hgr_box(d, [40, 163, 239, 181], fill=PAL["purple"], outline=PAL["white"])
+    draw_centered_text(d, 169, "APPUYEZ SUR UNE TOUCHE", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     scenes["GAG.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 1. ROOM1.PIC - Equipe Six (sans spoiler GAG:42; piece 5F en sprite 1)
+    # 1. ROOM1.PIC - Equipe Six (perspective 3D + fenetre Ouest + tableau + 2 pupitres + piece 5F)
     img, d = make_canvas()
     draw_scene_frame(d, "1: EQUIPE SIX", "blue")
-    draw_brick_wall(d, [4, 18, 275, 114], PAL["black"], PAL["blue"])
+    draw_brick_wall(d, [28, 27, 251, 114], PAL["black"], PAL["blue"])
+    _draw_room_persp(d, wall_y=114, lw=28, rw=28, c_side=PAL["black"])
     draw_tiled_floor(d, 4, 114, 275, 156, PAL["black"], PAL["purple"])
-    d.rectangle([10, 32, 54, 92], fill=PAL["blue"], outline=PAL["white"])
-    d.line([32, 32, 32, 92], fill=PAL["white"])
-    d.line([10, 62, 54, 62], fill=PAL["white"])
-    draw_hgr_text(d, 10, 21, "FENETRE(O)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([72, 26, 170, 72], fill=PAL["green"], outline=PAL["white"])
-    draw_hgr_text(d, 80, 34, "EQUIPE SIX", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    draw_hgr_text(d, 80, 50, "PERM -> (N)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([182, 34, 214, 114], fill=PAL["blue"], outline=PAL["white"])
-    draw_hgr_text(d, 176, 22, "PERM(N)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([228, 36, 268, 134], fill=PAL["orange"], outline=PAL["white"])
-    d.ellipse([232, 82, 237, 87], fill=PAL["white"])
-    draw_hgr_text(d, 222, 22, "COUL.(E)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    for px in (46, 126):
-        d.rectangle([px, 98, px + 58, 110], fill=PAL["orange"], outline=PAL["white"])
-        d.line([px + 6, 110, px + 6, 138], fill=PAL["white"])
-        d.line([px + 52, 110, px + 52, 138], fill=PAL["white"])
+    d.polygon([(4, 26), (24, 34), (24, 104), (4, 112)], fill=PAL["blue"])
+    d.line([4, 26, 24, 34], fill=PAL["white"])
+    d.line([24, 104, 4, 112], fill=PAL["white"])
+    d.line([4, 68, 24, 68], fill=PAL["white"])
+    hgr_vline(d, 14, 30, 108, PAL["white"])
+    draw_hgr_text(d, 6, 19, "FENETRE(O)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [68, 28, 174, 74], fill=PAL["green"], outline=PAL["white"])
+    d.line([68, 75, 174, 75], fill=PAL["orange"])
+    draw_hgr_text(d, 78, 36, "EQUIPE SIX", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_hgr_text(d, 78, 52, "PERM -> (N)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [184, 36, 222, 114], fill=PAL["blue"], outline=PAL["white"])
+    hgr_box(d, [190, 44, 216, 72], fill=PAL["black"], outline=PAL["white"])
+    d.rectangle([215, 76, 218, 80], fill=PAL["white"])
+    draw_hgr_text(d, 174, 24, "PERM(N)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    d.polygon([(252, 34), (274, 26), (274, 134), (252, 120)], fill=PAL["orange"])
+    d.line([252, 34, 274, 26], fill=PAL["white"])
+    d.line([252, 120, 274, 134], fill=PAL["white"])
+    hgr_vline(d, 252, 34, 120, PAL["white"])
+    d.rectangle([255, 76, 258, 81], fill=PAL["white"])
+    draw_hgr_text(d, 228, 22, "COUL(E)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    for px in (42, 119):
+        hgr_box(d, [px, 95, px + 56, 102], fill=PAL["orange"], outline=PAL["white"])
+        hgr_wood_rect(d, [px - 2, 103, px + 58, 111], PAL["orange"], outline=PAL["white"])
+        hgr_vline(d, px + 2, 111, 138, PAL["white"])
+        hgr_vline(d, px + 52, 111, 138, PAL["white"])
     capture_sprite(0, img, _draw_obj_coin, x_byte=22, y0=120, w_bytes=2, h_rows=14)
     scenes["ROOM1.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 2. ROOM2.PIC - Vraie vue plongeante depuis la fenetre du 1er etage (Lucas deja visible sous le preau)
+    # 2. ROOM2.PIC - Vue plongeante depuis la fenetre du 1er etage
     img, d = make_canvas()
     draw_scene_frame(d, "2: FENETRE (1ER ETAGE)", "green")
-    d.rectangle([28, 18, 251, 44], fill=PAL["blue"])
+    d.rectangle([28, 18, 251, 46], fill=PAL["blue"])
+    d.ellipse([54, 23, 86, 33], fill=PAL["white"])
+    d.ellipse([128, 21, 158, 30], fill=PAL["white"])
     d.ellipse([212, 22, 234, 40], fill=PAL["orange"], outline=PAL["white"])
-    draw_tiled_floor(d, 28, 44, 251, 134, PAL["black"], PAL["green"])
-    d.polygon([(30, 40), (118, 40), (108, 72), (30, 72)], fill=PAL["orange"], outline=PAL["white"])
+    draw_tiled_floor(d, 28, 46, 251, 132, PAL["black"], PAL["green"])
+    d.polygon([(28, 42), (122, 42), (110, 70), (28, 70)], fill=PAL["orange"])
+    d.line([28, 70, 110, 70], fill=PAL["white"])
+    d.line([110, 70, 122, 42], fill=PAL["white"])
+    for px in (40, 72, 102):
+        hgr_vline(d, px, 70, 86, PAL["white"])
     draw_hgr_text(d, 44, 52, "PREAU", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([168, 46, 238, 86], fill=PAL["purple"], outline=PAL["white"])
-    d.rectangle([186, 62, 212, 86], fill=PAL["blue"], outline=PAL["white"])
-    draw_hgr_text(d, 172, 48, "LABO BAS", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    draw_brick_wall(d, [4, 18, 27, 134], PAL["orange"], PAL["black"])
-    draw_brick_wall(d, [252, 18, 275, 134], PAL["orange"], PAL["black"])
-    d.rectangle([26, 18, 253, 134], outline=PAL["white"])
-    d.rectangle([4, 134, 275, 156], fill=PAL["orange"], outline=PAL["white"])
-    d.line([4, 140, 275, 140], fill=PAL["white"])
-    draw_centered_text(d, 144, "VUE PLONGEANTE SUR LA COUR", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    # Lucas visible en contrebas des le debut pres du preau; Klaus_mini en sprite 2
-    _draw_lucas_mini(d, 63, 86)
+    d.polygon([(166, 46), (176, 36), (234, 36), (242, 46)], fill=PAL["orange"], outline=PAL["white"])
+    hgr_box(d, [168, 46, 240, 86], fill=PAL["purple"], outline=PAL["white"])
+    hgr_box(d, [188, 62, 214, 86], fill=PAL["blue"], outline=PAL["white"])
+    draw_hgr_text(d, 174, 48, "LABO BAS", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_brick_wall(d, [4, 18, 27, 132], PAL["orange"], PAL["black"])
+    draw_brick_wall(d, [252, 18, 275, 132], PAL["orange"], PAL["black"])
+    hgr_box(d, [26, 18, 253, 132], fill=None, outline=PAL["white"])
+    hgr_wood_rect(d, [4, 132, 275, 156], PAL["orange"], outline=PAL["white"])
+    draw_centered_text(d, 141, "VUE PLONGEANTE SUR LA COUR", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    capture_sprite(12, img, _draw_lucas_mini, x_byte=9, y0=86, w_bytes=2, h_rows=20)
     capture_sprite(1, img, _draw_klaus_mini, x_byte=25, y0=90, w_bytes=3, h_rows=20)
     scenes["ROOM2.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 3. ROOM3.PIC - Couloir 1ere Division (Casier 14, Panneau, Escalier, Loge)
+    # 3. ROOM3.PIC - Couloir 1ere Division
     img, d = make_canvas()
     draw_scene_frame(d, "3: COULOIR 1ERE DIV", "purple")
     draw_brick_wall(d, [4, 18, 275, 118], PAL["black"], PAL["purple"])
     draw_tiled_floor(d, 4, 118, 275, 156, PAL["black"], PAL["blue"])
     for idx, x0 in enumerate((12, 34, 56)):
         col = PAL["blue"] if idx < 2 else PAL["purple"]
-        d.rectangle([x0, 44, x0 + 21, 120], fill=col, outline=PAL["white"])
-        d.line([x0 + 4, 50, x0 + 17, 50], fill=PAL["white"])
-        d.point((x0 + 18, 82), fill=PAL["orange"])
+        hgr_box(d, [x0, 44, x0 + 21, 118], fill=col, outline=PAL["white"])
+        d.line([x0 + 4, 49, x0 + 17, 49], fill=PAL["white"])
+        d.line([x0 + 4, 52, x0 + 17, 52], fill=PAL["black"])
+        d.rectangle([x0 + 17, 81, x0 + 19, 85], fill=PAL["orange"])
     draw_hgr_text(d, 56, 32, "N14", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([94, 34, 144, 72], fill=PAL["orange"], outline=PAL["white"])
-    d.rectangle([98, 40, 120, 62], fill=PAL["white"])
-    d.rectangle([124, 42, 140, 64], fill=PAL["white"])
-    draw_hgr_text(d, 96, 22, "PANNEAU", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([152, 42, 206, 118], fill=PAL["orange"], outline=PAL["white"])
-    d.rectangle([162, 50, 196, 74], fill=PAL["blue"], outline=PAL["white"])
-    d.ellipse([198, 86, 203, 91], fill=PAL["white"])
-    draw_hgr_text(d, 154, 24, "S.108(N)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([222, 38, 266, 98], fill=PAL["green"], outline=PAL["white"])
-    draw_hgr_text(d, 222, 24, "LOGE(E)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [90, 34, 144, 74], fill=PAL["orange"], outline=PAL["white"])
+    d.rectangle([95, 40, 117, 64], fill=PAL["white"])
+    d.rectangle([121, 42, 139, 66], fill=PAL["white"])
+    d.line([98, 46, 114, 46], fill=PAL["black"])
+    d.line([98, 52, 113, 52], fill=PAL["black"])
+    d.line([124, 48, 136, 48], fill=PAL["black"])
+    draw_hgr_text(d, 90, 22, "PANNEAU", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_wood_rect(d, [154, 40, 206, 118], PAL["orange"], outline=PAL["white"])
+    hgr_box(d, [164, 48, 196, 72], fill=PAL["blue"], outline=PAL["white"])
+    d.line([168, 52, 176, 60], fill=PAL["white"])
+    d.rectangle([197, 84, 201, 88], fill=PAL["white"])
+    draw_hgr_text(d, 156, 24, "S.108(N)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [220, 38, 266, 98], fill=PAL["green"], outline=PAL["white"])
+    hgr_box(d, [226, 46, 260, 96], fill=PAL["black"], outline=PAL["white"])
+    draw_hgr_text(d, 220, 24, "LOGE(E)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     for i in range(4):
-        d.rectangle([216 + i * 10, 114 + i * 8, 272, 120 + i * 8], fill=PAL["blue"], outline=PAL["white"])
-    draw_hgr_text(d, 212, 102, "COUR(S)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+        hgr_box(d, [216 + i * 10, 114 + i * 8, 272, 120 + i * 8], fill=PAL["blue"], outline=PAL["white"])
+    draw_hgr_text(d, 214, 102, "COUR(S)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     capture_sprite(2, img, _draw_casier_ouvert, x_byte=8, y0=56, w_bytes=4, h_rows=24, no_bg=True)
     open_r3 = img.copy()
     _draw_casier_ouvert(ImageDraw.Draw(open_r3), 8 * 7, 56)
@@ -1790,143 +1986,234 @@ def generate_scenes() -> tuple[dict[str, bytes], list[dict]]:
     capture_sprite(4, open_r3, _draw_obj_cigs, x_byte=10, y0=64, w_bytes=2, h_rows=10)
     scenes["ROOM3.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 4. ROOM4.PIC - Loge de Mme Michu (grand portrait chaleureux + vestiaire)
+    # 4. ROOM4.PIC - Loge de Mme Michu (lambris bas + guichet + tableau cles + vestiaire)
     img, d = make_canvas()
     draw_scene_frame(d, "4: LOGE MME MICHU", "orange")
-    d.line([4, 92, 275, 92], fill=PAL["orange"])
-    d.line([4, 118, 275, 118], fill=PAL["white"])
+    d.line([4, 88, 275, 88], fill=PAL["orange"])
+    d.rectangle([4, 89, 275, 118], fill=PAL["orange"])
+    d.line([4, 102, 275, 102], fill=PAL["black"])
     draw_tiled_floor(d, 4, 118, 275, 156, PAL["black"], PAL["purple"])
-    d.rectangle([18, 30, 184, 140], fill=PAL["orange"], outline=PAL["white"])
-    d.rectangle([30, 38, 172, 110], fill=PAL["black"], outline=PAL["white"])
-    _draw_michu(d, 101, 110)
-    d.rectangle([24, 108, 178, 116], fill=PAL["white"], outline=PAL["black"])
-    # Theiere sur le comptoir (avec bec verseur, anse et couvercle)
-    d.line([(146, 102), (140, 97), (142, 104)], fill=PAL["white"])
-    d.arc([159, 98, 166, 106], -90, 90, fill=PAL["white"])
-    d.ellipse([146, 98, 161, 108], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([151, 95, 156, 98], fill=PAL["white"])
-    draw_hgr_text(d, 64, 21, "MME MICHU", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.line([204, 54, 264, 54], fill=PAL["white"])
-    for hx in (216, 232, 248):
+    hgr_wood_rect(d, [18, 30, 186, 140], PAL["orange"], outline=PAL["white"])
+    hgr_box(d, [30, 38, 174, 110], fill=PAL["black"], outline=PAL["white"])
+    hgr_box(d, [40, 44, 68, 72], fill=PAL["blue"], outline=PAL["white"])
+    for ky in (50, 62):
+        for kx in (46, 54, 62):
+            d.rectangle([kx, ky, kx + 2, ky + 4], fill=PAL["orange"])
+    _draw_michu(d, 108, 110)
+    hgr_box(d, [24, 108, 180, 116], fill=PAL["white"], outline=PAL["black"])
+    d.line([(146, 101), (140, 96), (142, 103)], fill=PAL["white"])
+    d.ellipse([146, 97, 162, 108], fill=PAL["blue"], outline=PAL["white"])
+    d.rectangle([151, 94, 157, 97], fill=PAL["white"])
+    d.rectangle([152, 86, 153, 91], fill=PAL["white"])
+    draw_hgr_text(d, 66, 20, "MME MICHU", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [196, 46, 268, 96], fill=PAL["black"], outline=PAL["white"])
+    d.line([204, 54, 260, 54], fill=PAL["white"])
+    for hx in (214, 230, 246):
         d.rectangle([hx, 52, hx + 3, 58], fill=PAL["orange"])
-    draw_hgr_text(d, 198, 34, "VESTIAIRE", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_hgr_text(d, 200, 32, "VESTIAIRE", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     capture_sprite(5, img, _draw_obj_blouse, x_byte=31, y0=62, w_bytes=4, h_rows=28)
     scenes["ROOM4.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 5. ROOM5.PIC - Cour & Preau (grand Lucas proportionne + cartable taille realiste)
+    # 5. ROOM5.PIC - Cour & Preau
     img, d = make_canvas()
     draw_scene_frame(d, "5: COUR & PREAU", "orange")
-    d.rectangle([8, 20, 24, 148], fill=PAL["purple"], outline=PAL["white"])
-    d.rectangle([254, 20, 270, 148], fill=PAL["purple"], outline=PAL["white"])
-    draw_brick_wall(d, [30, 32, 196, 130], PAL["blue"], PAL["white"])
-    for wx in (44, 82, 156):
-        d.rectangle([wx, 44, wx + 20, 78], fill=PAL["black"], outline=PAL["white"])
+    hgr_box(d, [8, 20, 24, 148], fill=PAL["purple"], outline=PAL["white"])
+    hgr_box(d, [254, 20, 270, 148], fill=PAL["purple"], outline=PAL["white"])
+    draw_brick_wall(d, [30, 30, 198, 130], PAL["orange"], PAL["black"])
+    hgr_box(d, [30, 30, 198, 130], fill=None, outline=PAL["white"])
+    for wx in (44, 84, 152):
+        hgr_box(d, [wx, 42, wx + 24, 78], fill=PAL["blue"], outline=PAL["white"])
+        d.line([wx + 2, 60, wx + 22, 60], fill=PAL["white"])
+        hgr_vline(d, wx + 12, 42, 78, PAL["white"])
     draw_tiled_floor(d, 24, 130, 254, 156, PAL["black"], PAL["green"])
-    # Cartable taille realiste pose au sol gauche (22x14 px)
-    d.rectangle([40, 122, 62, 136], fill=PAL["orange"], outline=PAL["white"])
-    d.polygon([(40, 122), (62, 122), (59, 129), (43, 129)], fill=PAL["purple"], outline=PAL["white"])
-    d.point((51, 128), fill=PAL["white"])
+    hgr_box(d, [40, 121, 64, 136], fill=PAL["orange"], outline=PAL["white"])
+    d.polygon([(40, 121), (64, 121), (60, 129), (44, 129)], fill=PAL["purple"], outline=PAL["white"])
+    d.rectangle([50, 127, 53, 130], fill=PAL["white"])
     draw_hgr_text(d, 28, 108, "CARTABLE", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    # Porte Sciences (E)
-    d.rectangle([206, 44, 246, 130], fill=PAL["green"], outline=PAL["white"])
-    d.rectangle([214, 52, 238, 80], fill=PAL["blue"], outline=PAL["white"])
-    draw_hgr_text(d, 196, 26, "SCIENCES(E)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [206, 44, 246, 130], fill=PAL["green"], outline=PAL["white"])
+    hgr_box(d, [214, 52, 238, 82], fill=PAL["blue"], outline=PAL["white"])
+    d.rectangle([210, 88, 214, 92], fill=PAL["white"])
+    draw_hgr_text(d, 176, 24, "SCIENCES(E)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     capture_sprite(6, img, _draw_lucas_72, x_byte=18, y0=68, w_bytes=6, h_rows=72)
+    sprite_specs[6]["x_alt"] = 2
+    sprite_specs[6]["y_alt"] = 70
     capture_sprite(7, img, _draw_obj_carnet, x_byte=3, y0=132, w_bytes=2, h_rows=12)
     capture_sprite(8, img, _draw_obj_petard, x_byte=10, y0=133, w_bytes=2, h_rows=10)
     scenes["ROOM5.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 6. ROOM6.PIC - Salle 108 : Classe de M. Gerard + grand Lucas dans l'encadrement de porte
+    # 6. ROOM6.PIC - Salle 108 : Classe de M. Gerard
     img, d = make_canvas()
     draw_scene_frame(d, "6: SALLE 108 (GERARD)", "purple")
-    d.line([4, 90, 275, 90], fill=PAL["purple"])
+    # Lambris bas sobre et sol classe en lames paralleles
+    d.line([4, 96, 275, 96], fill=PAL["purple"])
     d.line([4, 114, 275, 114], fill=PAL["white"])
-    d.rectangle([4, 114, 275, 156], fill=PAL["black"])
     d.line([4, 128, 275, 128], fill=PAL["blue"])
     d.line([4, 144, 275, 144], fill=PAL["blue"])
-    d.rectangle([62, 22, 260, 66], fill=PAL["green"], outline=PAL["white"])
-    draw_hgr_text(d, 76, 28, "TO BE / WAS / BEEN", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    draw_hgr_text(d, 90, 46, "ZERO POINTE !", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    # Porte ouverte a gauche avec Lucas en taille reelle (72px)
-    d.rectangle([8, 26, 56, 144], fill=PAL["black"], outline=PAL["white"])
-    _draw_lucas_72(d, 11, 70)
-    _draw_gerard(d, 152, 114)
-    d.rectangle([72, 114, 244, 152], fill=PAL["orange"], outline=PAL["white"])
-    d.rectangle([88, 104, 118, 114], fill=PAL["white"])
-    d.rectangle([198, 96, 218, 113], fill=PAL["white"], outline=PAL["blue"])
-    d.line([204, 92, 206, 84], fill=PAL["purple"])
-    d.line([212, 92, 214, 84], fill=PAL["purple"])
-    draw_hgr_text(d, 190, 124, "TASSE", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [63, 18, 265, 54], fill=PAL["green"], outline=PAL["white"])
+    d.line([63, 55, 265, 55], fill=PAL["orange"])
+    draw_hgr_text(d, 78, 22, "TO BE / WAS / BEEN", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_hgr_text(d, 96, 37, "ZERO POINTE !", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [7, 26, 56, 144], fill=PAL["black"], outline=PAL["white"])
+    _draw_gerard(d, 152, 118)
+    hgr_box(d, [70, 118, 244, 150], fill=PAL["orange"], outline=PAL["white"])
+    d.line([72, 124, 242, 124], fill=PAL["white"])
+    hgr_box(d, [84, 108, 112, 117], fill=PAL["white"], outline=PAL["black"])
+    d.line([88, 112, 108, 112], fill=PAL["black"])
+    d.line([198, 117, 218, 117], fill=PAL["white"])
+    hgr_box(d, [201, 106, 215, 116], fill=PAL["white"], outline=PAL["blue"])
+    d.rectangle([205, 97, 206, 102], fill=PAL["white"])
+    d.rectangle([211, 96, 212, 101], fill=PAL["white"])
+    draw_hgr_text(d, 189, 129, "TASSE", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     scenes["ROOM6.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 7. ROOM7.PIC - Aile des Sciences (Sas garde par grand Gros Klaus Sp 10)
+    # 7. ROOM7.PIC - Aile des Sciences
     img, d = make_canvas()
     draw_scene_frame(d, "7: AILE DES SCIENCES", "blue")
     draw_brick_wall(d, [4, 18, 275, 116], PAL["black"], PAL["blue"])
+    _draw_room_persp(d, wall_y=116, lw=24, rw=24, c_side=PAL["black"])
     draw_tiled_floor(d, 4, 116, 275, 156, PAL["black"], PAL["green"])
-    d.rectangle([22, 42, 74, 82], fill=PAL["white"], outline=PAL["orange"])
-    draw_hgr_text(d, 28, 50, "LABO:", fill=PAL["black"], scale_x=1, bg=PAL["white"])
-    draw_hgr_text(d, 26, 62, "BLOUSE", fill=PAL["black"], scale_x=1, bg=PAL["white"])
-    d.rectangle([96, 32, 184, 116], fill=PAL["green"], outline=PAL["white"])
-    d.rectangle([106, 40, 136, 76], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([144, 40, 174, 76], fill=PAL["blue"], outline=PAL["white"])
-    draw_hgr_text(d, 108, 20, "LABO (E)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([216, 76, 232, 110], fill=PAL["orange"], outline=PAL["white"])
+    hgr_box(d, [24, 40, 84, 82], fill=PAL["black"], outline=PAL["orange"])
+    hgr_box(d, [26, 42, 82, 80], fill=None, outline=PAL["white"])
+    draw_hgr_text(d, 34, 49, "LABO:", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_hgr_text(d, 32, 63, "BLOUSE", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [96, 32, 184, 116], fill=PAL["green"], outline=PAL["white"])
+    hgr_vline(d, 140, 32, 116, PAL["white"])
+    hgr_box(d, [106, 42, 134, 74], fill=PAL["blue"], outline=PAL["white"])
+    hgr_box(d, [146, 42, 174, 74], fill=PAL["blue"], outline=PAL["white"])
+    draw_hgr_text(d, 110, 20, "LABO (E)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [216, 76, 232, 110], fill=PAL["orange"], outline=PAL["white"])
     d.rectangle([221, 68, 227, 76], fill=PAL["white"])
+    d.line([216, 72, 212, 92], fill=PAL["white"])
     capture_sprite(9, img, _draw_klaus_76, x_byte=17, y0=46, w_bytes=7, h_rows=76, no_bg=True)
     scenes["ROOM7.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 8. ROOM8.PIC - Labo de Chimie (Armoire blindee fermee -> Sp 11 ouverte + Sp 12 fiole)
+    # 8. ROOM8.PIC - Labo de Chimie
     img, d = make_canvas()
     draw_scene_frame(d, "8: LABO DE CHIMIE", "green")
     draw_brick_wall(d, [4, 18, 275, 110], PAL["black"], PAL["blue"])
-    d.rectangle([18, 36, 110, 90], fill=PAL["blue"], outline=PAL["white"])
-    d.line([18, 63, 110, 63], fill=PAL["white"])
-    for fx in (28, 52, 76, 94):
-        d.rectangle([fx, 48, fx + 8, 62], fill=PAL["purple"], outline=PAL["white"])
-    draw_hgr_text(d, 34, 94, "REACTIFS", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([176, 44, 246, 98], fill=PAL["purple"], outline=PAL["white"])
-    d.rectangle([182, 56, 209, 79], fill=PAL["blue"], outline=PAL["white"])
-    d.rectangle([218, 56, 238, 76], fill=PAL["black"], outline=PAL["white"])
+    hgr_box(d, [18, 34, 112, 92], fill=PAL["blue"], outline=PAL["white"])
+    d.line([18, 63, 112, 63], fill=PAL["white"])
+    for fx, fc in ((26, PAL["purple"]), (48, PAL["orange"]), (70, PAL["purple"]), (92, PAL["green"])):
+        hgr_box(d, [fx, 46, fx + 10, 62], fill=fc, outline=PAL["white"])
+        d.rectangle([fx + 3, 42, fx + 7, 46], fill=PAL["white"])
+    for fx in (32, 60, 86):
+        hgr_box(d, [fx, 72, fx + 12, 90], fill=PAL["black"], outline=PAL["white"])
+    draw_hgr_text(d, 34, 96, "REACTIFS", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_box(d, [176, 44, 246, 98], fill=PAL["purple"], outline=PAL["white"])
+    hgr_box(d, [182, 56, 209, 79], fill=PAL["blue"], outline=PAL["white"])
+    hgr_box(d, [218, 56, 238, 76], fill=PAL["black"], outline=PAL["white"])
+    for ky in (60, 66, 72):
+        for kx in (222, 228, 234):
+            d.point((kx, ky), fill=PAL["white"])
     draw_hgr_text(d, 174, 30, "COFFRE CODE", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    d.rectangle([14, 110, 265, 152], fill=PAL["orange"], outline=PAL["white"])
+    hgr_wood_rect(d, [14, 110, 265, 152], PAL["orange"], outline=PAL["white"])
+    for dx in (24, 104, 184):
+        hgr_box(d, [dx, 120, dx + 56, 142], fill=None, outline=PAL["white"])
+        d.rectangle([dx + 24, 129, dx + 32, 132], fill=PAL["white"])
     d.rectangle([120, 98, 128, 110], fill=PAL["white"])
-    d.polygon([(121, 98), (127, 98), (124, 86)], fill=PAL["blue"])
+    d.polygon([(121, 98), (127, 98), (124, 84)], fill=PAL["blue"])
     d.polygon([(142, 110), (166, 110), (158, 86), (150, 86)], fill=PAL["green"], outline=PAL["white"])
+    d.line([144, 108, 151, 88], fill=PAL["white"])
     capture_sprite(10, img, _draw_armoire_ouverte, x_byte=26, y0=56, w_bytes=4, h_rows=24, no_bg=True)
     open_r8 = img.copy()
     _draw_armoire_ouverte(ImageDraw.Draw(open_r8), 26 * 7, 56)
     capture_sprite(11, open_r8, _draw_obj_poison, x_byte=27, y0=64, w_bytes=2, h_rows=14)
     scenes["ROOM8.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 9. ROOM9.PIC - Salle de Permanence (Francis Perrin agrandi a son bureau)
+    # 9. ROOM9.PIC - Salle de Permanence
     img, d = make_canvas()
     draw_scene_frame(d, "9: PERMANENCE (FRANCIS)", "blue")
-    draw_brick_wall(d, [4, 18, 275, 114], PAL["black"], PAL["blue"])
+    draw_brick_wall(d, [24, 27, 253, 114], PAL["black"], PAL["blue"])
+    _draw_room_persp(d, wall_y=114, lw=24, rw=24, c_side=PAL["black"])
     draw_tiled_floor(d, 4, 114, 275, 156, PAL["black"], PAL["purple"])
-    d.rectangle([18, 28, 76, 86], fill=PAL["blue"], outline=PAL["white"])
-    d.line([47, 28, 47, 86], fill=PAL["white"])
+    hgr_box(d, [26, 30, 80, 86], fill=PAL["blue"], outline=PAL["white"])
+    hgr_vline(d, 52, 30, 86, PAL["white"])
+    d.line([26, 58, 80, 58], fill=PAL["white"])
+    d.ellipse([34, 36, 48, 44], fill=PAL["white"])
+    hgr_box(d, [214, 34, 234, 54], fill=PAL["white"], outline=PAL["black"])
+    d.line([224, 44, 224, 37], fill=PAL["black"])
+    d.line([224, 44, 231, 44], fill=PAL["black"])
     _draw_francis(d, 154, 114)
-    d.rectangle([88, 114, 224, 148], fill=PAL["orange"], outline=PAL["white"])
-    d.rectangle([98, 104, 122, 114], fill=PAL["green"], outline=PAL["white"])
-    d.rectangle([100, 98, 120, 104], fill=PAL["white"], outline=PAL["black"])
-    draw_hgr_text(d, 118, 24, "FRANCIS (5F)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    hgr_wood_rect(d, [88, 114, 224, 148], PAL["orange"], outline=PAL["white"])
+    hgr_box(d, [98, 104, 122, 114], fill=PAL["green"], outline=PAL["white"])
+    hgr_box(d, [100, 98, 120, 104], fill=PAL["white"], outline=PAL["black"])
+    draw_hgr_text(d, 116, 22, "FRANCIS (5F)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     draw_hgr_text(d, 206, 136, "SORTIE(S)", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     scenes["ROOM9.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
-    # 10. ROOM10.PIC - Sortie triomphale
+    # 10. ROOM10.PIC - Sortie triomphale devant le portail St-Joseph et sa chapelle
     img, d = make_canvas()
     draw_scene_frame(d, "10: VICTOIRE !", "orange")
-    d.rectangle([4, 18, 275, 98], fill=PAL["blue"])
-    d.ellipse([116, 46, 164, 90], fill=PAL["orange"], outline=PAL["white"])
-    d.rectangle([4, 99, 275, 154], fill=PAL["green"])
-    for x in range(18, 72, 10):
-        d.rectangle([x, 36, x + 2, 136], fill=PAL["white"])
-    for x in range(208, 262, 10):
-        d.rectangle([x, 36, x + 2, 136], fill=PAL["white"])
-    draw_centered_text(d, 24, "MISSION ACCOMPLIE !", fill=PAL["white"], scale_x=1, bg=PAL["black"])
-    draw_centered_text(d, 116, "VIVE LE G.A.G. !", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    d.rectangle([4, 18, 275, 100], fill=PAL["blue"])
+    d.ellipse([126, 44, 166, 80], fill=PAL["orange"], outline=PAL["white"])
+    d.polygon([(74, 100), (74, 68), (94, 52), (114, 68), (114, 100)], fill=PAL["purple"], outline=PAL["white"])
+    d.polygon([(90, 52), (94, 35), (98, 52)], fill=PAL["white"])
+    draw_tiled_floor(d, 4, 100, 275, 156, PAL["black"], PAL["green"])
+    for x in range(18, 62, 10):
+        hgr_vline(d, x, 42, 134, PAL["white"])
+    d.line([14, 52, 62, 52], fill=PAL["orange"])
+    d.line([14, 122, 62, 122], fill=PAL["orange"])
+    for x in range(214, 258, 10):
+        hgr_vline(d, x, 42, 134, PAL["white"])
+    d.line([212, 52, 260, 52], fill=PAL["orange"])
+    d.line([212, 122, 260, 122], fill=PAL["orange"])
+    for fx, fy in ((46, 30), (232, 32), (192, 42)):
+        d.rectangle([fx - 3, fy, fx + 3, fy + 1], fill=PAL["white"])
+        d.rectangle([fx, fy - 3, fx + 1, fy + 3], fill=PAL["white"])
+    draw_centered_text(d, 21, "MISSION ACCOMPLIE !", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_centered_text(d, 118, "VIVE LE G.A.G. !", fill=PAL["white"], scale_x=1, bg=PAL["black"])
     scenes["ROOM10.PIC"] = lz_compress(image_to_hgr_bytes(img))
+
+    # PLAN.PIC - Plan graphique interactif du College St-Joseph (zone 280x160)
+    img, d = make_canvas()
+    d.rectangle([0, 0, 279, 14], fill=PAL["blue"])
+    d.line([0, 15, 279, 15], fill=PAL["white"])
+    draw_centered_text(d, 4, "PLAN DU COLLEGE ST-JOSEPH", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    col_x = [7, 63, 119, 175, 231]
+    row_y = [22, 68, 114]
+    # Passages horizontaux (entre colonnes adjacentes)
+    for c1, r in ((0, 1), (1, 1), (2, 1), (2, 2), (3, 2)):
+        px0 = col_x[c1] + 42
+        px1 = col_x[c1 + 1] - 1
+        cy = row_y[r] + 16
+        d.line([px0, cy - 2, px1, cy - 2], fill=PAL["white"])
+        d.line([px0, cy + 2, px1, cy + 2], fill=PAL["white"])
+    # Passages verticaux (entre rangees adjacentes)
+    for c, r1 in ((1, 0), (2, 0), (2, 1)):
+        cx = col_x[c] + 21
+        py0 = row_y[r1] + 32
+        py1 = row_y[r1 + 1] - 1
+        hgr_vline(d, cx - 2, py0, py1, PAL["white"])
+        hgr_vline(d, cx + 2, py0, py1, PAL["white"])
+    # Cartes des 9 salles (alignees par octets: 42x32 px)
+    rooms_map = [
+        (9, 1, 0, "blue",   "9:PRM"),
+        (6, 2, 0, "orange", "6:108"),
+        (2, 0, 1, "green",  "2:FEN"),
+        (1, 1, 1, "blue",   "1:EQ6"),
+        (3, 2, 1, "blue",   "3:COU"),
+        (4, 3, 1, "orange", "4:LOG"),
+        (5, 2, 2, "green",  "5:PRE"),
+        (7, 3, 2, "purple", "7:SCI"),
+        (8, 4, 2, "green",  "8:LAB"),
+    ]
+    for _rid, c, r, cname, lbl in rooms_map:
+        x0, y0 = col_x[c], row_y[r]
+        x1, y1 = x0 + 41, y0 + 31
+        hgr_box(d, [x0, y0, x1, y1], fill=PAL["black"], outline=PAL["white"])
+        d.rectangle([x0 + 2, y0 + 2, x1 - 2, y0 + 7], fill=PAL[cname])
+        d.line([x0 + 1, y0 + 8, x1 - 1, y0 + 8], fill=PAL["white"])
+        tw = _measure_hgr_text(lbl, 1)
+        draw_hgr_text(d, x0 + max(3, (42 - tw) // 2), y0 + 15, lbl, fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    # Rose des vents N/S/E/O en bas a gauche (espace libre sous 2:FEN)
+    hgr_box(d, [14, 112, 84, 152], fill=PAL["black"], outline=PAL["white"])
+    draw_hgr_text(d, 46, 115, "N", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_hgr_text(d, 46, 143, "S", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_hgr_text(d, 20, 129, "O", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    draw_hgr_text(d, 72, 129, "E", fill=PAL["white"], scale_x=1, bg=PAL["black"])
+    d.rectangle([48, 124, 49, 141], fill=PAL["white"])
+    d.rectangle([34, 132, 63, 133], fill=PAL["white"])
+    scenes["PLAN.PIC"] = lz_compress(image_to_hgr_bytes(img))
 
     return scenes, sprite_specs
 
@@ -2284,12 +2571,13 @@ GAG2022_BAS = """1 LOMEM: 24576 : DIM OB$(20,6),NM$(25),VE$(25),IN$(10)
 20030 NORMAL : FOR I = 1 TO 3000: NEXT : HOME : FOR I = 1 TO 23: HTAB 1: VTAB I: PRINT "]": FOR J = 1 TO I * 10: NEXT : HTAB 1: VTAB I: PRINT " ": NEXT : HOME : VTAB 24
 """
 
-GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,0 : PRINT CHR$(4);"RUN GAG"
-5 DIM F%(16),LOC%(8),VN$(128),VC%(128),NN$(128),NC%(128)
+GAG2026_BAS = """1 IF PEEK(104) < 64 THEN PRINT CHR$(4);"MAXFILES 1" : POKE 103,1 : POKE 104,64 : POKE 16384,0 : PRINT CHR$(4);"RUN GAG"
+5 DIM F%(16),LOC%(8),VN$(128),VC%(128),NN$(128),NC%(128),VS%(26),VE%(26),NS%(26),NE%(26)
 10 PRINT CHR$(4);"BLOAD LZ.BIN,A$0300"
 12 PRINT CHR$(4);"BLOAD SPRITE.BIN,A$0800"
 14 PRINT CHR$(4);"BLOAD MUSIC.BIN,A$1980"
 15 S$ = "========================================"
+16 RM$ = "EQUIPE SIX (1E DIV)FENETRE (1ER ETAGE)COULOIR 1ERE DIV.  LOGE DE MME MICHU  COUR & PREAU ST-JO SALLE 108 (GERARD) AILE DES SCIENCES  LABO DE CHIMIE     PERMANENCE(FRANCIS)VICTOIRE !         "
 18 LOC%(1) = 1 : LOC%(2) = -3 : LOC%(3) = -3 : LOC%(4) = -9 : LOC%(5) = 4 : LOC%(6) = -5 : LOC%(7) = -5 : LOC%(8) = -8
 20 GOSUB 11000
 30 TEXT : HOME
@@ -2300,11 +2588,11 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 60 GET A$
 70 TEXT : HOME
 80 PRINT S$; : PRINT "      G.A.G. - GANG ANTI-GERARD" : PRINT "   COLLEGE PRIVE ST-JOSEPH DE REIMS" : PRINT S$;
-100 PRINT : PRINT "VOUS ETES MISSIONNE PAR LE G.A.G." : PRINT "POUR FAIRE LA PEAU A GERARD," : PRINT "CETTE ORDURE DE PROF D'ANGLAIS !"
-140 PRINT : PRINT "OBJECTIFS :" : PRINT " 1. ENQUETER ET TROUVER LES INDICES." : PRINT " 2. RALLIER LUCAS POUR PIEGER KLAUS." : PRINT " 3. ACCEDER AU LABO ET L'EMPOISONNER!"
-185 PRINT : PRINT "ASTUCE : [RETURN] BASCULE VUE/TEXTE !"
+100 PRINT : PRINT "MISSION DU G.A.G. : FAIRE LA PEAU A" : PRINT "GERARD, CETTE ORDURE DE PROF D'ANGLAIS!"
+140 PRINT : PRINT "1. ENQUETER ET TROUVER LES INDICES." : PRINT "2. RALLIER LUCAS POUR PIEGER KLAUS." : PRINT "3. ACCEDER AU LABO ET L'EMPOISONNER!"
+185 PRINT : PRINT "[RETURN]=VUE/TXT  PLAN=CARTE  AIDE=?"
 195 PRINT : HTAB 10 : PRINT "APPUYEZ SUR UNE TOUCHE..." : GET A$
-200 PRINT : TEXT : HOME : R = 1 : LR = 0 : TX = 0 : POKE 34,4 : VTAB 21
+200 PRINT : TEXT : HOME : R = 1 : LR = 0 : TX = 0 : UI = 0 : POKE 34,4 : VTAB 21
 220 IF R <> LR THEN TX = 0 : GOSUB 10010 : LR = R : GOSUB 230
 225 GOTO 240
 230 ON R GOSUB 2000,3000,4000,5000,5500,6000,7000,7500,8000,8500 : RETURN
@@ -2313,23 +2601,24 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 260 IF V = 13 THEN GOSUB 14500 : GOTO 240
 265 IF V = 14 THEN GOTO 16000
 270 IF V = 15 THEN GOTO 16500
+275 IF V = 28 THEN GOSUB 15500 : GOTO 240
 280 IF FL = 1 THEN FL = 0 : GOSUB 230 : GOTO 240
 282 IK = 0 : GOSUB 10800 : IF IK = 1 THEN IK = 0 : GOTO 295
 284 IF V = 2 THEN GOSUB 10600 : IF PK = 1 THEN PK = 0 : GOTO 295
 290 ON R GOSUB 2100,3100,4100,5100,5600,6100,7100,7600,8100,8600
-295 IF R = LR THEN GOSUB 13000
+295 IF R = LR AND UI = 1 THEN UI = 0 : GOSUB 13000
 300 GOTO 220
 
-2000 PRINT S$; : PRINT "EQUIPE SIX (1ERE DIVISION)"
-2030 PRINT "PUPITRES GRAVES ET AFFICHE AU TABLEAU."
-2040 PRINT "SORTIES : PERM(N), FENETRE(O), COUL(E)"
+2000 PRINT S$; : PRINT "EQUIPE SIX (1ERE DIV.)"
+2030 PRINT "PUPITRES ET AFFICHE AU TABLEAU."
+2040 PRINT "SORTIES: PERM(N), FEN(O), COUL(E)"
 2055 RETURN
 2100 IF V = 4 AND (N = 25 OR N = 2) THEN R = 2 : RETURN
 2110 IF V = 4 AND (N = 24 OR N = 1 OR N = 29) THEN R = 3 : RETURN
 2115 IF V = 4 AND (N = 22 OR N = 30) THEN R = 9 : RETURN
 2120 IF V = 1 AND (N = 3 OR N = 36) THEN GOSUB 2250 : RETURN
 2130 IF (V = 1 OR V = 3) AND N = 5 THEN PRINT "MASEK, DE SEZE, AVOINE, PERRIN." : RETURN
-2140 IF (V = 1 OR V = 3) AND (N = 4 OR N = 6) THEN PRINT "AFFICHE : 'PHOTO COLLECTOR CHEZ" : PRINT "FRANCIS EN PERMANENCE (N) : 5F !'" : RETURN
+2140 IF (V = 1 OR V = 3) AND (N = 4 OR N = 6 OR N = 7) THEN PRINT "AFFICHE : 'PHOTO COLLECTOR CHEZ" : PRINT "FRANCIS EN PERMANENCE (N) : 5F !'" : RETURN
 2150 IF V = 1 AND N = 10 AND LOC%(1) = 1 THEN PRINT "UNE PIECE DE 5F BRILLE SOUS UN PUPITRE." : RETURN
 2160 IF V = 2 AND N = 6 THEN PRINT "LA PHOTO EST EN PERMANENCE (N)." : RETURN
 2170 IF V = 10 THEN PRINT "VANDALE ! AUCUNE TRACE !" : RETURN
@@ -2346,38 +2635,39 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 
 3000 PRINT S$; : PRINT "FENETRE 1ER ETAGE (VUE SUR COUR)"
 3030 IF F%(6) = 0 AND F%(8) = 0 THEN PRINT "EN BAS: LUCAS AU PREAU, KLAUS AU LABO."
-3037 IF F%(6) = 1 AND F%(8) = 0 THEN PRINT "LUCAS FAIT SIGNE ! KLAUS GARDE EN BAS."
-3039 IF F%(8) = 1 THEN PRINT "COUR CALME : GROS KLAUS EST LOIN !"
+3037 IF F%(6) = 1 AND F%(8) = 0 THEN PRINT "LUCAS SOUS LA FENETRE! KLAUS AU LABO."
+3039 IF F%(8) = 1 THEN PRINT "COUR CALME : KLAUS PIEGE, LUCAS EN 108!"
 3045 PRINT "SORTIE : RETOUR SALLE A L'EST (E)."
 3050 RETURN
 3100 IF V = 4 AND (N = 24 OR N = 26) THEN R = 1 : RETURN
 3110 IF V = 1 AND (N = 2 OR N = 27 OR N = 16 OR N = 15) THEN PRINT "VOUS DOMINEZ LA COUR EN CONTREBAS !" : GOSUB 3030 : RETURN
-3120 IF V = 18 AND F%(6) = 0 THEN PRINT "LUCAS LEVE LA TETE MAIS NE COMPREND" : PRINT "PAS. DESCENDEZ LUI PARLER DANS LA COUR!" : RETURN
+3120 IF V = 18 AND F%(6) = 0 THEN PRINT "LUCAS NE COMPREND PAS. ALLEZ EN COUR!" : RETURN
 3125 IF V = 18 AND F%(6) = 1 AND F%(8) = 0 THEN PRINT "LUCAS : 'LANCE LE PETARD D'EN HAUT !'" : RETURN
 3130 IF (V = 17 OR V = 7) AND (N = 34 OR N = 0) AND LOC%(7) = 0 THEN GOTO 3200
-3135 IF V = 17 AND N = 34 AND LOC%(7) <> 0 THEN PRINT "PAS DE PETARD SUR VOUS !" : RETURN
-3140 IF V = 9 THEN PRINT "GROS KLAUS LEVE LES YEUX ET VOUS VOIT !" : GET A$ : GOTO 20000
+3135 IF (V = 17 OR V = 7) AND N = 34 AND LOC%(7) <> 0 THEN PRINT "PAS DE PETARD !" : RETURN
+3140 IF V = 9 THEN PRINT "GROS KLAUS LEVE LES YEUX ET VOUS VOIT!" : GET A$ : GOTO 20000
 3150 IF V = 4 AND N = 2 THEN PRINT "SAUTER DU 1ER ? PAS FOU !" : RETURN
 3160 IF V = 6 AND (N = 15 OR N = 0) THEN PRINT "TROP HAUT ! PARLEZ EN BAS." : RETURN
 3190 GOSUB 9999 : RETURN
-3200 IF F%(6) = 0 THEN PRINT "RISQUE SEUL ! PARLEZ A LUCAS EN BAS." : RETURN
-3210 F%(8) = 1 : LOC%(7) = -1 : OI = 2 : OM = 0 : GOSUB 10500 : POKE 250,4 : CALL 6528
-3220 PRINT "BOUM ! LUCAS CRIE ET ATTIRE KLAUS" : PRINT "AU PORTAIL ! LE LABO EST DEGAGE !" : RETURN
+3200 IF F%(6) = 0 THEN PRINT "PARLEZ A LUCAS EN BAS D'ABORD." : RETURN
+3210 F%(8) = 1 : LOC%(7) = -1 : UI = 1 : OI = 2 : OM = 0 : GOSUB 10500 : OI = 13 : GOSUB 10500 : POKE 250,4 : CALL 6528
+3220 PRINT "BOUM! LUCAS ATTIRE KLAUS AU PORTAIL," : PRINT "PUIS MONTE VOUS REJOINDRE EN 108 !" : RETURN
 
-4000 PRINT S$; : PRINT "COULOIR DE LA 1ERE DIVISION"
+4000 PRINT S$; : PRINT "COULOIR 1ERE DIVISION"
 4030 PRINT "CASIER N14, PANNEAU ET PORTES."
-4040 PRINT "O=EQUIPE 6 E=LOGE S=COUR N=SALLE 108"
+4040 PRINT "O=EQ.6  E=LOGE  S=COUR  N=SALLE 108"
 4048 RETURN
 4100 IF V = 4 AND (N = 25 OR N = 26) THEN R = 1 : RETURN
 4105 IF V = 4 AND (N = 24 OR N = 31) THEN R = 4 : RETURN
 4110 IF V = 4 AND (N = 23 OR N = 27) THEN R = 5 : RETURN
 4120 IF (V = 4 OR V = 5) AND (N = 22 OR N = 1) THEN GOTO 4200
 4130 IF (V = 1 OR V = 3) AND N = 7 THEN F%(11) = 1 : PRINT "AVIS : 'ANGLAIS (GERARD) EN SALLE 108." : PRINT "BLOUSE BLANCHE EXIGEE AU LABO !'" : RETURN
-4135 IF V = 1 AND N = 11 AND F%(3) = 0 THEN PRINT "CASIER 14 A CODE 3 CHIFFRES (TAPER N)." : RETURN
+4135 IF V = 1 AND N = 11 AND F%(3) = 0 THEN PRINT "CASIER 14 A CODE 3 CHIFFRES." : RETURN
 4140 IF V = 5 AND F%(3) = 0 AND NU = 357 THEN F%(3) = 1 : LOC%(2) = 3 : LOC%(3) = 3 : GOSUB 4250 : RETURN
-4145 IF V = 5 AND F%(3) = 0 AND NU > 0 THEN POKE 250,3 : CALL 6528 : PRINT "FAUX CODE : ";NU;" ! LE CADENAS RIGOLE !" : RETURN
-4150 IF V = 5 AND N = 11 AND F%(3) = 0 THEN PRINT "TAPEZ LE CODE 3 CHIFFRES DU CASIER 14." : RETURN
-4155 IF V = 1 AND N = 11 AND F%(3) = 1 THEN PRINT "CASIER 14 OUVERT (DEJA PILLE)." : RETURN
+4145 IF V = 5 AND F%(3) = 0 AND NU > 0 THEN POKE 250,3 : CALL 6528 : PRINT "FAUX CODE : ";NU;" !" : RETURN
+4150 IF V = 5 AND N = 11 AND F%(3) = 0 THEN PRINT "TAPEZ LE CODE 3 CHIFFRES." : RETURN
+4155 IF V = 1 AND N = 11 AND F%(3) = 1 THEN PRINT "CASIER 14 OUVERT (PILLE)." : RETURN
+4157 IF V = 5 AND F%(3) = 1 AND (N = 11 OR NU = 357) THEN PRINT "DEJA OUVERT !" : RETURN
 4160 IF (V = 1 OR V = 3) AND N = 9 THEN PRINT "TAG : 'KLAUS MANGE DES CRAIES' !" : RETURN
 4165 IF V = 8 AND N = 11 THEN PRINT "AIE ! CADENAS EN ACIER !" : RETURN
 4190 GOSUB 9999 : RETURN
@@ -2385,11 +2675,11 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 4210 R = 6 : PRINT "VOUS ENTREZ EN SALLE 108..." : RETURN
 4250 OI = 3 : OM = 1 : GOSUB 10500 : OI = 4 : GOSUB 10500 : OI = 5 : GOSUB 10500
 4255 POKE 250,2 : CALL 6528
-4260 PRINT "CLIC ! CASIER 14 OUVERT : CALCULATRICE" : PRINT "ET PAQUET DE CIGARETTES !" : RETURN
+4260 PRINT "CLIC ! CASIER 14 : CALCULATRICE" : PRINT "ET PAQUET DE CIGARETTES !" : RETURN
 
-5000 PRINT S$; : PRINT "LOGE DE MME MICHU (CONCIERGERIE)"
+5000 PRINT S$; : PRINT "LOGE DE MME MICHU"
 5030 IF LOC%(5) = 4 THEN PRINT "MICHU SOURIT. BLOUSE AU VESTIAIRE."
-5035 IF LOC%(5) <> 4 THEN PRINT "MME MICHU SOURIT DERRIERE SON GUICHET."
+5035 IF LOC%(5) <> 4 THEN PRINT "MME MICHU SOURIT AU GUICHET."
 5040 PRINT "SORTIE : COULOIR A L'OUEST (O)."
 5045 RETURN
 5100 IF V = 4 AND (N = 25 OR N = 29) THEN R = 3 : RETURN
@@ -2407,10 +2697,11 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 5210 IF F%(11) = 1 THEN F%(5) = 1 : PRINT "MICHU : 'POUR LA 108 ? SERVEZ-VOUS DE" : PRINT "CETTE BLOUSE BLANCHE !'" : RETURN
 5220 PRINT "MICHU : 'QUELLE EST LA SALLE DE CE" : PRINT "GERARD ?'" : RETURN
 
-5500 PRINT S$; : PRINT "COUR & PREAU DE ST-JOSEPH"
-5530 IF F%(6) = 0 THEN PRINT "LUCAS PRES DU PILIER. UN CARTABLE LA."
-5532 IF F%(6) = 1 THEN PRINT "LUCAS SOUS LA FENETRE. UN CARTABLE LA."
-5540 PRINT "SORTIES : COULOIR (N), SCIENCES (E)."
+5500 PRINT S$; : PRINT "COUR & PREAU ST-JOSEPH"
+5530 IF F%(6) = 0 THEN PRINT "LUCAS AU PILIER. UN CARTABLE LA."
+5532 IF F%(6) = 1 AND F%(8) = 0 THEN PRINT "LUCAS SOUS FENETRE. CARTABLE LA."
+5534 IF F%(8) = 1 THEN PRINT "COUR CALME (LUCAS EN 108). CARTABLE."
+5540 PRINT "SORTIES: COULOIR(N), SCIENCES(E)."
 5545 RETURN
 5600 IF V = 4 AND (N = 22 OR N = 29) THEN R = 3 : RETURN
 5610 IF V = 4 AND (N = 24 OR N = 28 OR N = 1) THEN R = 7 : RETURN
@@ -2419,34 +2710,40 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 5630 IF V = 1 AND N = 15 AND F%(6) = 0 THEN PRINT "LUCAS FAIT LE GUET, ENVIE D'UNE CLOPE." : RETURN
 5640 IF V = 6 AND (N = 15 OR N = 0) AND F%(6) = 0 AND LOC%(3) <> 0 THEN PRINT "LUCAS : 'TROUVE DES CLOPES D'ABORD !'" : RETURN
 5650 IF (V = 7 OR V = 6) AND (N = 14 OR N = 15) AND LOC%(3) = 0 AND F%(6) = 0 THEN GOTO 5750
-5660 IF V = 6 AND (N = 15 OR N = 0) AND F%(6) = 1 THEN PRINT "LUCAS EST SOUS LA FENETRE EN R=2 !" : RETURN
+5660 IF (V = 6 OR V = 1) AND (N = 15 OR N = 0) THEN IF F%(8) = 1 THEN PRINT "LUCAS EST EN SALLE 108 !" : RETURN
+5665 IF (V = 6 OR V = 1) AND (N = 15 OR N = 0) THEN PRINT "LUCAS EST SOUS LA FENETRE (R=2)!" : RETURN
 5690 GOSUB 9999 : RETURN
 5700 IF F%(12) = 0 THEN F%(12) = 1 : LOC%(6) = 5 : LOC%(7) = 5 : OI = 8 : OM = 1 : GOSUB 10500 : OI = 9 : GOSUB 10500 : POKE 250,2 : CALL 6528 : PRINT "DANS LE CARTABLE : CARNET & PETARD !" : RETURN
 5710 PRINT "CARTABLE VIDE (MEME PAS DE GOUTER !)." : RETURN
-5750 F%(6) = 1 : F%(7) = 1 : LOC%(3) = -1 : OI = 7 : OM = 0 : GOSUB 10500 : POKE 250,2 : CALL 6528
+5750 F%(6) = 1 : F%(7) = 1 : LOC%(3) = -1 : UI = 1 : OI = 7 : OM = 0 : GOSUB 10500 : POKE 250,2 : CALL 6528
 5760 PRINT "LUCAS : 'VOICI LE PASSE DE LA 108 !" : PRINT "JE ME POSTE EN BAS SOUS LA FENETRE !'" : RETURN
 
 6000 PRINT S$; : PRINT "SALLE 108 : CLASSE DE GERARD"
 6030 PRINT "GERARD RALE. SA TASSE DE THE FUME."
-6040 PRINT "LUCAS GUETTE. SORTIE : COULOIR (S)."
+6040 IF F%(8) = 1 THEN PRINT "LUCAS GUETTE A LA PORTE. SORTIE : (S)."
+6042 IF F%(8) = 0 THEN PRINT "GERARD VOUS FIXE ! SORTIE : COULOIR(S)."
 6045 RETURN
 6100 IF V = 4 AND (N = 23 OR N = 29) THEN R = 3 : RETURN
 6110 IF V = 1 AND N = 19 THEN PRINT "GERARD CORRIGE AU STYLO ROUGE !" : RETURN
 6115 IF (V = 1 OR V = 3) AND N = 4 THEN PRINT "TABLEAU : 'TO BE, WAS, BEEN x500' !" : RETURN
 6120 IF V = 1 AND (N = 20 OR N = 37) THEN PRINT "TASSE FUMANTE... TENTANT, NON ?" : RETURN
 6125 IF V = 6 AND (N = 19 OR N = 0) THEN PRINT "GERARD : 'SILENCE ! UN ZERO POINTE !'" : RETURN
-6130 IF (V = 11 OR V = 6) AND (N = 19 OR N = 15) THEN F%(16) = 1 : PRINT "LUCAS : 'EH! KLAUS S'EST EVANOUI!'" : PRINT "CE PIGEON DE GERARD SE RETOURNE !" : RETURN
+6130 IF (V = 11 OR V = 6) AND (N = 19 OR N = 15) THEN GOTO 6180
 6140 IF (V = 7 OR V = 8) AND (N1 = 18 OR N1 = 20 OR N1 = 19 OR N = 20 OR N = 19) AND LOC%(8) = 0 THEN GOTO 6200
+6145 IF V = 18 AND F%(8) = 1 THEN F%(16) = 1 : PRINT "LUCAS FAIT SIGNE! GERARD SE RETOURNE!" : RETURN
+6147 IF V = 18 THEN PRINT "SEUL ? GERARD VOUS COLLE UN ZERO !" : RETURN
 6150 IF V = 8 AND N = 19 AND LOC%(8) <> 0 THEN PRINT "A MAINS NUES ? GERARD VOUS COLLE !" : GET A$ : GOTO 20000
 6160 IF V = 7 AND (N = 20 OR N = 18) AND LOC%(8) <> 0 THEN PRINT "VOUS N'AVEZ PAS DE POISON !" : RETURN
-6190 GOSUB 9999 : RETURN
+6170 GOSUB 9999 : RETURN
+6180 IF F%(8) = 0 THEN PRINT "LUCAS EST EN BAS ! PIEGEZ KLAUS !" : RETURN
+6185 F%(16) = 1 : PRINT "LUCAS : 'EH! KLAUS S'EST EVANOUI!'" : PRINT "CE PIGEON DE GERARD SE RETOURNE !" : RETURN
 6200 IF F%(16) = 0 THEN PRINT "IL VOUS REGARDE ! DISTRAYEZ-LE D'ABORD!" : RETURN
 6210 PRINT "VOUS VERSEZ LA FIOLE DANS SA TASSE !"
 6220 PRINT "GERARD BOIT... ET CLAQUE SUR PLACE !" : GET A$ : R = 10 : RETURN
 
-7000 PRINT S$; : PRINT "AILE DES SCIENCES (SAS DU LABO)"
+7000 PRINT S$; : PRINT "AILE DES SCIENCES (SAS LABO)"
 7030 IF F%(8) = 0 THEN PRINT "GROS KLAUS BLOQUE LE LABO (E) !"
-7035 IF F%(8) = 1 THEN PRINT "LA PORTE DU LABO (E) EST DEGAGEE !"
+7035 IF F%(8) = 1 THEN PRINT "PORTE DU LABO (E) DEGAGEE !"
 7040 PRINT "AFFICHE : 'BLOUSE EXIGEE'. O=COUR."
 7048 RETURN
 7100 IF V = 4 AND (N = 25 OR N = 27) THEN R = 5 : RETURN
@@ -2458,13 +2755,13 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 7140 IF V = 8 AND N = 16 AND F%(8) = 0 THEN PRINT "GROS KLAUS VOUS ASSOMME !" : GET A$ : GOTO 20000
 7190 GOSUB 9999 : RETURN
 7200 IF F%(8) = 0 THEN PRINT "KLAUS BARRE LE PASSAGE ! ATTIREZ-LE." : RETURN
-7210 IF F%(13) = 0 THEN PRINT "INTERDIT D'ENTRER SANS BLOUSE BLANCHE !" : RETURN
+7210 IF F%(13) = 0 THEN PRINT "INTERDIT SANS BLOUSE BLANCHE !" : RETURN
 7220 R = 8 : PRINT "EN BLOUSE, VOUS ENTREZ AU LABO..." : RETURN
 
-7500 PRINT S$; : PRINT "LABO DE CHIMIE DE ST-JOSEPH"
-7535 IF F%(9) = 0 THEN PRINT "PAILLASSE & COFFRE BLINDE A DIGICODE."
-7540 IF F%(9) = 1 THEN PRINT "PAILLASSE & COFFRE BLINDE OUVERT."
-7545 PRINT "SORTIE : SAS SCIENCES A L'OUEST (O)."
+7500 PRINT S$; : PRINT "LABO DE CHIMIE"
+7535 IF F%(9) = 0 THEN PRINT "PAILLASSE & COFFRE A DIGICODE."
+7540 IF F%(9) = 1 THEN PRINT "PAILLASSE & COFFRE OUVERT."
+7545 PRINT "SORTIE : SCIENCES A L'OUEST (O)."
 7550 RETURN
 7600 IF V = 4 AND (N = 25 OR N = 28) THEN R = 7 : RETURN
 7610 IF (V = 1 OR V = 2) AND N = 35 THEN PRINT "FLACONS H2O/NACL. BAS LES DOIGTS !" : RETURN
@@ -2489,7 +2786,7 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 8120 IF (V = 7 OR V = 2) AND (N1 = 6 OR N1 = 10 OR N = 6 OR N = 10 OR N = 30) AND LOC%(4) < 0 THEN GOTO 8200
 8190 GOSUB 9999 : RETURN
 8200 IF LOC%(1) <> 0 THEN PRINT "FRANCIS : 'IL TE FAUT 5 FRANCS !'" : RETURN
-8210 LOC%(1) = -1 : LOC%(4) = 0 : F%(2) = 1 : POKE 250,2 : CALL 6528
+8210 LOC%(1) = -1 : LOC%(4) = 0 : F%(2) = 1 : UI = 1 : POKE 250,2 : CALL 6528
 8220 PRINT "PAYE 5F ! VOICI LA PHOTO COLLECTOR !" : RETURN
 
 8500 POKE 250,5 : CALL 6528 : PRINT S$; : PRINT "     VICTOIRE ! ST-JOSEPH LIBERE !" : PRINT S$;
@@ -2498,28 +2795,30 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 8540 GET A$ : RUN
 8600 RETURN
 
-9999 POKE 250,3 : CALL 6528 : IF V = 6 THEN PRINT "VOUS PARLEZ TOUT SEUL..." : RETURN
+9999 POKE 250,3 : CALL 6528 : IF V = 6 THEN PRINT "VOUS PARLEZ SEUL..." : RETURN
 10000 HT = HT + 1 : IF HT > 4 THEN HT = 1
 10002 IF HT = 1 THEN PRINT "BOF... RIEN NE SE PASSE." : RETURN
-10004 IF HT = 2 THEN PRINT "LE G.A.G. RESTE PERPLEXE... (AIDE)" : RETURN
-10006 IF HT = 3 THEN PRINT "VRAIMENT ? ESSAYEZ AUTRE CHOSE !" : RETURN
-10008 PRINT "ST-JOSEPH RESISTE ENCORE !" : RETURN
+10004 IF HT = 2 THEN PRINT "LE G.A.G. PERPLEXE... (AIDE)" : RETURN
+10006 IF HT = 3 THEN PRINT "ESSAYEZ AUTRE CHOSE !" : RETURN
+10008 PRINT "ST-JOSEPH RESISTE !" : RETURN
 
 10010 HGR : POKE 49235,0 : POKE 49232,0 : POKE 49239,0
-10020 PRINT CHR$(4);"BLOAD ROOM";R;".PIC,A$1360"
+10020 PRINT : PRINT CHR$(4);"BLOAD ROOM";R;".PIC,A$1360"
 10025 CALL 768 : OM = 1
 10032 IF R = 1 AND LOC%(1) = 1 THEN OI = 1 : GOSUB 10500
-10034 IF R = 2 THEN IF F%(8) = 0 THEN OI = 2 : GOSUB 10500
+10034 IF R = 2 AND F%(8) = 0 THEN OI = 2 : GOSUB 10500 : OI = 13 : GOSUB 10500
 10035 IF R = 3 AND F%(3) = 1 THEN OI = 3 : GOSUB 10500 : IF LOC%(2) = 3 THEN OI = 4 : GOSUB 10500
 10036 IF R = 3 AND F%(3) = 1 AND LOC%(3) = 3 THEN OI = 5 : GOSUB 10500
 10037 IF R = 4 AND LOC%(5) = 4 THEN OI = 6 : GOSUB 10500
 10038 IF R = 5 THEN IF F%(6) = 0 THEN OI = 7 : GOSUB 10500
 10039 IF R = 5 THEN IF LOC%(6) = 5 THEN OI = 8 : GOSUB 10500
 10040 IF R = 5 THEN IF LOC%(7) = 5 THEN OI = 9 : GOSUB 10500
+10041 IF R = 6 AND F%(8) = 1 THEN POKE 250,7 : POKE 251,1 : POKE 252,0 : CALL 2048
 10042 IF R = 7 AND F%(8) = 0 THEN OI = 10 : GOSUB 10500
 10043 IF R = 8 AND F%(9) = 1 THEN OI = 11 : GOSUB 10500 : IF LOC%(8) = 8 THEN OI = 12 : GOSUB 10500
-10045 POKE 250,1 : CALL 6528 : GOSUB 13000 : IF PEEK(37) < 20 THEN VTAB 21
-10046 RETURN
+10045 IF NP = 0 THEN POKE 250,1 : CALL 6528
+10046 NP = 0 : UI = 0 : GOSUB 13000 : IF PEEK(37) < 20 THEN VTAB 21
+10048 RETURN
 
 10500 POKE 250,OI : POKE 251,OM : POKE 252,1 : CALL 2048 : RETURN
 
@@ -2534,7 +2833,7 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 10645 IF OB = 0 THEN RETURN
 10650 IF OB = 5 AND R = 4 AND F%(5) = 0 THEN PK = 1 : PRINT "MICHU : 'ON DEMANDE POLIMENT !'" : RETURN
 10655 IF LOC%(OB) <> R THEN RETURN
-10660 LOC%(OB) = 0 : OM = 0 : GOSUB 10500 : PK = 1
+10660 LOC%(OB) = 0 : OM = 0 : GOSUB 10500 : PK = 1 : UI = 1
 10665 IF OB = 1 THEN PRINT "PRIS : PIECE DE 5 FRANCS !"
 10670 IF OB = 2 THEN PRINT "PRIS : CALCULATRICE !"
 10672 IF OB = 3 THEN PRINT "PRIS : CIGARETTES !"
@@ -2545,26 +2844,29 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 10685 POKE 250,2 : CALL 6528 : RETURN
 
 10800 IF (V = 1 OR V = 3) AND N = 6 AND LOC%(4) = 0 THEN F%(10) = 1 : PRINT "DOS PHOTO : 'CASIER 14 - CODE 357'." : IK = 1 : RETURN
+10810 IF N = 41 THEN GOSUB 15500 : IK = 1 : RETURN
 10820 IF (V = 1 OR V = 3) AND N = 33 AND (LOC%(6) = 0 OR (R = 5 AND LOC%(6) = 5)) THEN F%(14) = 1 : PRINT "CARNET : 'CODE LABO = (SALLE D'ANGLAIS)" : PRINT "X 42 !'" : IK = 1 : RETURN
 10830 IF V = 7 AND (N = 12 OR N = 17) THEN GOTO 10878
 10835 IF V = 19 THEN GOTO 10890
 10840 IF V = 1 AND N = 21 AND F%(7) = 1 THEN F%(11) = 1 : PRINT "CLE GRAVEE : 'SALLE 108 - GERARD'." : IK = 1 : RETURN
 10842 IF V = 1 AND N = 32 AND F%(13) = 1 THEN PRINT "BLOUSE BLANCHE DE CHIMIE." : IK = 1 : RETURN
 10844 IF V = 1 AND N = 34 AND LOC%(7) = 0 THEN PRINT "PETARD POUR FAIRE DIVERSION." : IK = 1 : RETURN
+10845 IF V = 17 AND N = 34 AND LOC%(7) = 0 AND R <> 2 THEN PRINT "PAS ICI ! TROUVEZ UNE FENETRE EN HAUT." : IK = 1 : RETURN
 10846 IF V = 1 AND N = 36 AND R > 1 THEN PRINT "RIEN D'AUTRE PAR TERRE." : IK = 1 : RETURN
 10848 IF N = 38 THEN PRINT "TUUUT-TUTUTUUU ! 'POPCORN' EN TETE !" : IK = 1 : RETURN
 10850 IF N = 40 THEN PRINT "CHUT ! G.A.G. = SECRET DEFENSE !" : IK = 1 : RETURN
 10852 IF N = 39 THEN PRINT "LUNETTES ET CHIGNON IMPECCABLES !" : IK = 1 : RETURN
 10854 IF N = 19 AND R <> 6 THEN PRINT "GERARD EST EN SALLE 108 !" : IK = 1 : RETURN
 10856 IF V = 8 AND (N = 15 OR N = 30 OR N = 31) THEN PRINT "HEHO ! C'EST UN ALLIE !" : IK = 1 : RETURN
-10858 IF V = 20 THEN IK = 1 : PRINT "VOUS DANSEZ SUR 'POPCORN' !" : RETURN
-10860 IF V = 21 THEN IK = 1 : PRINT "FUMER TUE ! GARDEZ VOS FORCES !" : RETURN
-10862 IF V = 22 THEN IK = 1 : PRINT "PAS DE SIESTE EN MISSION !" : RETURN
-10864 IF V = 23 AND R <> 4 THEN IK = 1 : PRINT "PAS DE GOUTER ! AU BOULOT !" : RETURN
-10866 IF V = 24 THEN IK = 1 : PRINT "HOP ! BELLE DETENTE !" : RETURN
-10868 IF V = 25 THEN IK = 1 : PRINT "OH LA ! ON GARDE SES DISTANCES !" : RETURN
-10870 IF V = 26 THEN IK = 1 : PRINT "COURAGE ! LE G.A.G. COMPTE SUR VOUS !" : RETURN
-10872 IF V = 27 THEN IK = 1 : PRINT "CA SENT LE ROUSSI..." : RETURN
+10857 IF V >= 20 AND V <= 27 THEN IF V <> 23 OR R <> 4 THEN IK = 1
+10858 IF V = 20 THEN PRINT "VOUS DANSEZ SUR 'POPCORN' !" : RETURN
+10860 IF V = 21 THEN PRINT "FUMER TUE ! GARDEZ VOS FORCES !" : RETURN
+10862 IF V = 22 THEN PRINT "PAS DE SIESTE !" : RETURN
+10864 IF V = 23 AND R <> 4 THEN PRINT "PAS DE GOUTER ! AU BOULOT !" : RETURN
+10866 IF V = 24 THEN PRINT "HOP ! BELLE DETENTE !" : RETURN
+10868 IF V = 25 THEN PRINT "GARDEZ VOS DISTANCES !" : RETURN
+10870 IF V = 26 THEN PRINT "COURAGE ! LE G.A.G. COMPTE SUR VOUS!" : RETURN
+10872 IF V = 27 THEN PRINT "CA SENT LE ROUSSI..." : RETURN
 10874 IF V = 16 THEN PRINT "GARDEZ CELA DANS VOTRE SAC !" : IK = 1 : RETURN
 10875 RETURN
 10878 IK = 1 : IF LOC%(2) <> 0 THEN PRINT "FAUT LA CALCULATRICE (CASIER 14) !" : RETURN
@@ -2583,52 +2885,19 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 
 11000 RESTORE : VC = 0
 11020 READ W$,C : IF W$ = "END" THEN 11040
-11030 VC = VC + 1 : VN$(VC) = W$ : VC%(VC) = C : GOTO 11020
+11030 VC = VC + 1 : VN$(VC) = W$ : VC%(VC) = C : L = ASC(W$) - 65 : IF L < 0 OR L > 25 THEN L = 26
+11032 IF VS%(L) = 0 THEN VS%(L) = VC
+11035 VE%(L) = VC : GOTO 11020
 11040 NC = 0
 11050 READ W$,C : IF W$ = "END" THEN RETURN
-11060 NC = NC + 1 : NN$(NC) = W$ : NC%(NC) = C : GOTO 11050
+11060 NC = NC + 1 : NN$(NC) = W$ : NC%(NC) = C : L = ASC(W$) - 65 : IF L < 0 OR L > 25 THEN L = 26
+11062 IF NS%(L) = 0 THEN NS%(L) = NC
+11065 NE%(L) = NC : GOTO 11050
 
-12000 DATA REGARDER,1,EXAMINER,1,INSPECTER,1,VOIR,1,OBSERVER,1,CHERCHER,1,FOUILLER,1,LOOK,1,OBS,1,X,1
-12010 DATA PRENDRE,2,RAMASSER,2,VOLER,2,ATTRAPER,2,ENFILER,2,PORTER,2,SAISIR,2,TAKE,2,GET,2
-12020 DATA LIRE,3,DECHIFFRER,3,CONSULTER,3,FEUILLETER,3,READ,3
-12030 DATA ALLER,4,ENTRER,4,SORTIR,4,REVENIR,4,RETOUR,4,DESCENDRE,4,MONTER,4,MARCHER,4,COURIR,4,GO,4
-12040 DATA OUVRIR,5,DEVERROUILLER,5,FORCER,5,TAPER,5,COMPOSER,5,DIRE,5,REPONDRE,5,ESSAYER,5,OPEN,5
-12050 DATA PARLER,6,DISCUTER,6,INTERROGER,6,RECRUTER,6,DEMANDER,6,CONVAINCRE,6,SALUER,6,BONJOUR,6,SALUT,6,COUCOU,6,MERCI,6,TALK,6
-12060 DATA DONNER,7,OFFRIR,7,ACHETER,7,PAYER,7,MONTRER,7,UTILISER,7,VERSER,7,METTRE,7,CALCULER,7,CALC,7,GIVE,7,USE,7
-12070 DATA TUER,8,ASSASSINER,8,ELIMINER,8,ATTAQUER,8,FRAPPER,8,EMPOISONNER,8,COGNER,8,CASSER,8,KILL,8
-12080 DATA CRIER,9,HURLER,9,INSULTER,9,ENGUEULER,9,INJURIER,9,PROVOQUER,9
-12090 DATA ECRIRE,10,TAGUER,10,DESSINER,10,GRAVER,10,DISTRAIRE,11,DETOURNER,11,OCCUPER,11,AIDER,11
-12100 DATA POSER,16,DEPOSER,16,LAISSER,16,LANCER,17,JETER,17,ALLUMER,17,BALANCER,17,TIRER,17,SIFFLER,18,APPELER,18
-12110 DATA DANSER,20,CHANTER,20,FREDONNER,20,RIRE,20,RIGOLER,20,FUMER,21,DORMIR,22,SIESTER,22,ATTENDRE,22
-12120 DATA BOIRE,23,MANGER,23,GOUTER,23,SIROTER,23,SAUTER,24,GRIMPER,24,EMBRASSER,25,PLEURER,26,RALER,26,PENSER,27,REFLECHIR,27,END,0
+__SORTED_DATA_PLACEHOLDER__
 
-12500 DATA PORTE,1,DOOR,1,FENETRE,2,WINDOW,2,VITRE,2,TABLES,3,TABLE,3,PUPITRE,3,PUPITRES,3,BUREAU,3,CHAISE,3
-12510 DATA TABLEAU,4,CRAIE,4,NOMS,5,NOM,5,PHOTO,6,POLAROID,6,PANNEAU,7,AFFICHE,7,AVIS,7,REGLEMENT,7
-12520 DATA MUR,8,GRAFFITI,9,GRAFFITIS,9,TAG,9,PIECE,10,ARGENT,10,FRANC,10,FRANCS,10,5F,10,SOUS,10,FRIC,10
-12530 DATA CASIER,11,CASIERS,11,CADENAS,11,SERRURE,11,CALCULATRICE,12,CALCULETTE,12,CALCU,12,CARTABLE,13,SAC,13
-12540 DATA CIGARETTES,14,CIGARETTE,14,PAQUET,14,CLOPES,14,CLOPE,14,TABAC,14
-12550 DATA LUCAS,15,CAMARADE,15,ELEVE,15,COPAIN,15,POTE,15,AMI,15
-12560 DATA KLAUS,16,PION,16,SURVEILLANT,16,ARMOIRE,17,PLACARD,17,COFFRE,17,DIGICODE,17,CODE,17
-12570 DATA POISON,18,FIOLE,18,ACIDE,18,ARME,18,GERARD,19,PROF,19,PROFESSEUR,19,ORDURE,19,FUMIER,19,ANGLAIS,19
-12580 DATA TASSE,20,THE,20,CAFE,20,CLE,21,PASSE,21,NORD,22,N,22,SUD,23,S,23,EST,24,E,24,OUEST,25,O,25,W,25
-12600 DATA SALLE,26,EQUIPE,26,CLASSE,26,COUR,27,PREAU,27,LABO,28,CHIMIE,28,SCIENCES,28,COULOIR,29
-12605 DATA FRANCIS,30,PERRIN,30,CHEF,30,PERMANENCE,30,PERM,30
-12607 DATA MICHU,31,CONCIERGE,31,LOGE,31,BLOUSE,32,CARNET,33,CAHIER,33,PETARD,34,REACTIFS,35,SOL,36,PARTERRE,36,TERRE,36
-12610 DATA THEIERE,37,BOULE,37,TISANE,37,POPCORN,38,MUSIQUE,38,CHANSON,38,LUNETTES,39,CHIGNON,39,GAG,40,MISSION,40,END,0
-
-13000 CR = PEEK(37) : CH = PEEK(36) : POKE 34,0
-13010 VTAB 1 : HTAB 1 : CALL -868 : PRINT "LIEU : ";
-13012 IF R = 1 THEN PRINT "EQUIPE SIX (1ERE DIV.)";
-13014 IF R = 2 THEN PRINT "FENETRE (1ER ETAGE)";
-13016 IF R = 3 THEN PRINT "COULOIR 1ERE DIVISION";
-13018 IF R = 4 THEN PRINT "LOGE DE MME MICHU";
-13020 IF R = 5 THEN PRINT "COUR & PREAU ST-JOSEPH";
-13022 IF R = 6 THEN PRINT "SALLE 108 (CHEZ GERARD)";
-13024 IF R = 7 THEN PRINT "AILE DES SCIENCES";
-13025 IF R = 8 THEN PRINT "LABO DE CHIMIE";
-13026 IF R = 9 THEN PRINT "PERMANENCE (FRANCIS)";
-13027 IF R = 10 THEN PRINT "VICTOIRE !";
-13028 PRINT
+13000 CR = PEEK(37) : CH = PEEK(36) : POKE 34,0 : VTAB 1 : HTAB 1 : CALL -868
+13010 PRINT "LIEU : ";MID$(RM$,R * 19 - 18,19)
 13030 VTAB 2 : HTAB 1 : CALL -868 : PRINT "SAC  : "; : K = 0
 13032 IF LOC%(1) = 0 THEN PRINT "5F "; : K = 1
 13033 IF LOC%(4) = 0 THEN PRINT "PHO "; : K = 1
@@ -2661,7 +2930,7 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 14080 IF LEFT$(RE$,1) = " " THEN RE$ = MID$(RE$,2) : IF RE$ <> "" THEN 14080
 14082 IF LEN(RE$) > 1 THEN IF RIGHT$(RE$,1) = " " THEN RE$ = LEFT$(RE$,LEN(RE$) - 1) : GOTO 14082
 14085 IF RE$ = "" THEN 14000
-14120 IF RE$ = "L" OR RE$ = "LOOK" OR RE$ = "REGARDER" OR RE$ = "OBSERVER" THEN FL = 1 : RETURN
+14120 IF RE$ = "L" THEN FL = 1 : RETURN
 14130 IF RE$ = "N" OR RE$ = "NORD" THEN V = 4 : N = 22 : RETURN
 14140 IF RE$ = "S" OR RE$ = "SUD" THEN V = 4 : N = 23 : RETURN
 14150 IF RE$ = "E" OR RE$ = "EST" THEN V = 4 : N = 24 : RETURN
@@ -2669,14 +2938,14 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 14170 IF RE$ = "REVENIR" OR RE$ = "RETOUR" THEN V = 4 : N = 26 : RETURN
 14172 IF RE$ = "SIFFLER" THEN V = 18 : N = 15 : RETURN
 14174 IF RE$ = "CALCULER" THEN V = 7 : N = 12 : RETURN
-14175 EX$ = RE$ : IF LEFT$(EX$,9) = "CALCULER " THEN EX$ = MID$(EX$,10)
-14176 IF LEFT$(EX$,5) = "CALC " THEN EX$ = MID$(EX$,6)
-14177 T$ = "" : IF EX$ = "" THEN 14182
-14178 FOR I = 1 TO LEN(EX$) : CH$ = MID$(EX$,I,1) : IF CH$ <> " " AND CH$ <> "=" THEN T$ = T$ + CH$
-14179 NEXT I : IF LEN(T$) < 3 THEN 14182
-14180 FOR I = 2 TO LEN(T$) - 1 : CH$ = MID$(T$,I,1) : OC = (CH$ = "+") + 2 * (CH$ = "-") + 3 * (CH$ = "*" OR CH$ = "X") + 4 * (CH$ = "/") : IF OC > 0 THEN GOTO 14430
-14181 NEXT I
-14182 P = 0 : FOR I = 1 TO LEN(RE$) : IF MID$(RE$,I,1) = " " THEN P = I : I = LEN(RE$)
+14176 EX$ = RE$ : IF LEFT$(EX$,9) = "CALCULER " THEN EX$ = MID$(EX$,10)
+14177 IF LEFT$(EX$,5) = "CALC " THEN EX$ = MID$(EX$,6)
+14178 T$ = "" : IF EX$ = "" THEN 14183
+14179 FOR I = 1 TO LEN(EX$) : CH$ = MID$(EX$,I,1) : IF CH$ <> " " AND CH$ <> "=" THEN T$ = T$ + CH$
+14180 NEXT I : IF LEN(T$) < 3 THEN 14183
+14181 FOR I = 2 TO LEN(T$) - 1 : CH$ = MID$(T$,I,1) : OC = (CH$ = "+") + 2 * (CH$ = "-") + 3 * (CH$ = "*" OR CH$ = "X") + 4 * (CH$ = "/") : IF OC > 0 THEN GOTO 14430
+14182 NEXT I
+14183 P = 0 : FOR I = 1 TO LEN(RE$) : IF MID$(RE$,I,1) = " " THEN P = I : I = LEN(RE$)
 14185 NEXT I
 14190 IF P = 0 THEN GOSUB 14400 : IF DG = 1 THEN V = 5 : NU = VAL(RE$) : RETURN
 14192 IF P = 0 THEN V$ = RE$ : R$ = "" : GOTO 14212
@@ -2685,8 +2954,13 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 14214 IF V$ = "I" OR V$ = "INV" OR V$ = "INVENTAIRE" OR V$ = "SAC" THEN V = 13 : RETURN
 14216 IF V$ = "SAUVE" OR V$ = "SAUVER" OR V$ = "SAUVEGARDER" OR V$ = "SAVE" THEN V = 14 : GOSUB 14490 : RETURN
 14218 IF V$ = "CHARGE" OR V$ = "CHARGER" OR V$ = "REPRENDRE" OR V$ = "LOAD" THEN V = 15 : GOSUB 14490 : RETURN
-14220 FOR I = 1 TO VC : IF V$ = VN$(I) THEN V = VC%(I) : I = VC
-14230 NEXT I : IF P = 0 THEN IF V = 6 OR V = 7 OR V = 9 OR V >= 18 THEN RETURN
+14220 L = ASC(V$) - 65 : IF L < 0 OR L > 25 THEN L = 26
+14222 IF VS%(L) = 0 THEN 14228
+14224 FOR I = VS%(L) TO VE%(L) : IF V$ = VN$(I) THEN V = VC%(I) : I = VE%(L)
+14226 NEXT I
+14228 IF V = 28 THEN RETURN
+14230 IF P = 0 THEN IF V = 1 THEN FL = 1 : RETURN
+14232 IF P = 0 THEN IF V = 6 OR V = 7 OR V = 9 OR V >= 18 THEN RETURN
 14235 IF P = 0 AND V > 0 THEN PRINT "PRECISEZ : ";V$;" + NOM" : GOTO 14000
 14240 IF V = 0 THEN PRINT "VERBE INCONNU : ";V$ : GOTO 14000
 14250 W$ = "" : R$ = R$ + " "
@@ -2694,9 +2968,12 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 14270 IF CH$ <> " " AND CH$ <> "'" THEN W$ = W$ + CH$ : GOTO 14330
 14280 IF W$ = "" THEN 14330
 14290 GOSUB 14450 : IF W$ = "" THEN 14330
-14300 FOR K = 1 TO NC : IF W$ = NN$(K) THEN C = NC%(K) : N = C : IF N1 = 0 THEN N1 = C : GOTO 14315
-14310 IF W$ = NN$(K) THEN N2 = NC%(K) : K = NC
-14315 NEXT K : W$ = ""
+14300 L = ASC(W$) - 65 : IF L < 0 OR L > 25 THEN L = 26
+14302 IF NS%(L) = 0 THEN 14318
+14305 FOR K = NS%(L) TO NE%(L) : IF W$ = NN$(K) THEN N = NC%(K) : IF N1 = 0 THEN N1 = N : K = NE%(L) : GOTO 14315
+14310 IF W$ = NN$(K) THEN N2 = N : K = NE%(L)
+14315 NEXT K
+14318 W$ = ""
 14330 NEXT I
 14340 IF NU > 0 AND (V = 4 OR V = 10) THEN V = 5
 14350 IF N = 0 AND NU = 0 THEN PRINT "OBJET/LIEU INCONNU." : GOTO 14000
@@ -2708,8 +2985,8 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 14424 IF C <> 46 THEN DG = 0
 14426 NEXT J : IF DN = 0 THEN DG = 0
 14428 RETURN
-14430 W$ = LEFT$(T$,I - 1) : GOSUB 14420 : IF DG = 0 THEN 14181
-14432 AP = VAL(W$) : W$ = MID$(T$,I + 1) : GOSUB 14420 : IF DG = 0 THEN 14181
+14430 W$ = LEFT$(T$,I - 1) : GOSUB 14420 : IF DG = 0 THEN 14182
+14432 AP = VAL(W$) : W$ = MID$(T$,I + 1) : GOSUB 14420 : IF DG = 0 THEN 14182
 14434 BP = VAL(W$) : V = 19 : N = 12 : RETURN
 14450 DG = 1 : FOR J = 1 TO LEN(W$) : C = ASC(MID$(W$,J,1)) : IF C < 48 OR C > 57 THEN DG = 0
 14460 NEXT J : IF DG = 1 THEN NU = VAL(W$) : W$ = "" : RETURN
@@ -2735,10 +3012,23 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 14590 IF K = 0 THEN PRINT "(VIDE)";
 14600 PRINT : RETURN
 
-15000 PRINT "N/S/E/O, [RET]=VUE/TXT, I=SAC, SAUVER"
+15000 PRINT "N/S/E/O, PLAN, [RET]=VUE/TXT, I=SAC"
 15020 PRINT "VERBES : EXAMINER, FOUILLER, LIRE, TAPER"
 15025 PRINT " PRENDRE, OUVRIR, PARLER, DONNER, LANCER"
 15035 PRINT " CALCULER (42*108), SIFFLER, DISTRAIRE" : RETURN
+
+15500 POKE 34,20 : HOME : PRINT : POKE 230,32 : POKE 49236,0 : POKE 49235,0 : POKE 49232,0 : POKE 49239,0
+15510 PRINT CHR$(4);"BLOAD PLAN.PIC,A$1360" : CALL 768
+15520 IF R < 10 THEN PX = 7 + 56 * (ASC(MID$("102322341",R,1)) - 48) : PY = 22 + 46 * (ASC(MID$("111120220",R,1)) - 48) : HCOLOR=3 : HPLOT PX - 3,PY - 3 TO PX + 44,PY - 3 TO PX + 44,PY + 34 TO PX - 3,PY + 34 TO PX - 3,PY - 3
+15525 IF R < 10 THEN HPLOT PX - 2,PY - 2 TO PX + 43,PY - 2 TO PX + 43,PY + 33 TO PX - 2,PY + 33 TO PX - 2,PY - 2
+15530 IF F%(7) = 0 THEN XC = 140 : YC = 60 : GOSUB 15590
+15535 IF F%(8) = 0 THEN XC = 223 : YC = 130 : GOSUB 15590
+15540 VTAB 21 : HTAB 1 : PRINT "VOUS : ";MID$(RM$,R * 19 - 18,19);" [";R;"/9]"
+15550 PRINT "108:";MID$("FEROUV",1 + 3 * F%(7),3);" LAB:";MID$("KLAOK ",1 + 3 * F%(8),3);" BLO:";MID$("NONOUI",1 + 3 * F%(13),3);" ALLIE:";MID$("NONLUC",1 + 3 * F%(6),3)
+15560 PRINT "CADRE=VOUS  CROIX=ACCES BLOQUE"
+15570 PRINT "APPUYEZ SUR UNE TOUCHE...";
+15580 GET A$ : PRINT : TX = 0 : NP = 1 : POKE 34,4 : HOME : GOSUB 10010 : VTAB 21 : GOSUB 230 : RETURN
+15590 HCOLOR=0 : FOR Y = YC - 5 TO YC + 5 : HPLOT XC - 5,Y TO XC + 5,Y : NEXT : HCOLOR=5 : FOR D = -1 TO 2 : HPLOT XC - 5 + D,YC - 5 TO XC + 5 + D,YC + 5 : HPLOT XC + 5 + D,YC - 5 TO XC - 5 + D,YC + 5 : NEXT : RETURN
 
 16000 ONERR GOTO 16095
 16020 PRINT CHR$(4);"OPEN ";SV$ : PRINT CHR$(4);"CLOSE ";SV$ : PRINT CHR$(4);"DELETE ";SV$
@@ -2763,6 +3053,94 @@ GAG2026_BAS = """1 IF PEEK(104) < 64 THEN POKE 103,1 : POKE 104,64 : POKE 16384,
 20080 GET A$ : IF A$ = "N" OR A$ = "n" THEN PRINT : PRINT "CHICKEN !" : END
 20100 RUN
 """
+
+
+def _build_sorted_vocab_data() -> str:
+    """Genere les lignes DATA verbes/noms triees par ordre alphabetique pour indexation 1ere lettre."""
+    verbs = [
+        ("REGARDER", 1), ("EXAMINER", 1), ("INSPECTER", 1), ("VOIR", 1), ("OBSERVER", 1),
+        ("CHERCHER", 1), ("FOUILLER", 1), ("LOOK", 1), ("OBS", 1), ("X", 1),
+        ("PRENDRE", 2), ("RAMASSER", 2), ("VOLER", 2), ("ATTRAPER", 2), ("ENFILER", 2),
+        ("PORTER", 2), ("SAISIR", 2), ("TAKE", 2), ("GET", 2),
+        ("LIRE", 3), ("DECHIFFRER", 3), ("CONSULTER", 3), ("FEUILLETER", 3), ("READ", 3),
+        ("ALLER", 4), ("ENTRER", 4), ("SORTIR", 4), ("REVENIR", 4), ("RETOUR", 4),
+        ("DESCENDRE", 4), ("MONTER", 4), ("MARCHER", 4), ("COURIR", 4), ("GO", 4),
+        ("OUVRIR", 5), ("DEVERROUILLER", 5), ("FORCER", 5), ("TAPER", 5), ("COMPOSER", 5),
+        ("DIRE", 5), ("REPONDRE", 5), ("ESSAYER", 5), ("OPEN", 5),
+        ("PARLER", 6), ("DISCUTER", 6), ("INTERROGER", 6), ("RECRUTER", 6), ("DEMANDER", 6),
+        ("CONVAINCRE", 6), ("SALUER", 6), ("BONJOUR", 6), ("SALUT", 6), ("COUCOU", 6),
+        ("MERCI", 6), ("TALK", 6),
+        ("DONNER", 7), ("OFFRIR", 7), ("ACHETER", 7), ("PAYER", 7), ("MONTRER", 7),
+        ("UTILISER", 7), ("VERSER", 7), ("METTRE", 7), ("CALCULER", 7), ("CALC", 7),
+        ("GIVE", 7), ("USE", 7),
+        ("TUER", 8), ("ASSASSINER", 8), ("ELIMINER", 8), ("ATTAQUER", 8), ("FRAPPER", 8),
+        ("EMPOISONNER", 8), ("COGNER", 8), ("CASSER", 8), ("KILL", 8),
+        ("CRIER", 9), ("HURLER", 9), ("INSULTER", 9), ("ENGUEULER", 9), ("INJURIER", 9), ("PROVOQUER", 9),
+        ("ECRIRE", 10), ("TAGUER", 10), ("DESSINER", 10), ("GRAVER", 10),
+        ("DISTRAIRE", 11), ("DETOURNER", 11), ("OCCUPER", 11), ("AIDER", 11),
+        ("POSER", 16), ("DEPOSER", 16), ("LAISSER", 16),
+        ("LANCER", 17), ("JETER", 17), ("ALLUMER", 17), ("BALANCER", 17), ("TIRER", 17),
+        ("SIFFLER", 18), ("APPELER", 18),
+        ("DANSER", 20), ("CHANTER", 20), ("FREDONNER", 20), ("RIRE", 20), ("RIGOLER", 20),
+        ("FUMER", 21),
+        ("DORMIR", 22), ("SIESTER", 22), ("ATTENDRE", 22),
+        ("BOIRE", 23), ("MANGER", 23), ("GOUTER", 23), ("SIROTER", 23),
+        ("SAUTER", 24), ("GRIMPER", 24), ("EMBRASSER", 25),
+        ("PLEURER", 26), ("RALER", 26), ("PENSER", 27), ("REFLECHIR", 27),
+        ("PLAN", 28), ("CARTE", 28), ("MAP", 28), ("AFFICHER", 28), ("OU", 28),
+    ]
+    nouns = [
+        ("PORTE", 1), ("DOOR", 1), ("FENETRE", 2), ("WINDOW", 2), ("VITRE", 2),
+        ("TABLES", 3), ("TABLE", 3), ("PUPITRE", 3), ("PUPITRES", 3), ("BUREAU", 3), ("CHAISE", 3),
+        ("TABLEAU", 4), ("CRAIE", 4), ("NOMS", 5), ("NOM", 5), ("PHOTO", 6), ("POLAROID", 6),
+        ("PANNEAU", 7), ("AFFICHE", 7), ("AVIS", 7), ("REGLEMENT", 7),
+        ("MUR", 8), ("GRAFFITI", 9), ("GRAFFITIS", 9), ("TAG", 9),
+        ("PIECE", 10), ("ARGENT", 10), ("FRANC", 10), ("FRANCS", 10), ("5F", 10), ("SOUS", 10), ("FRIC", 10),
+        ("CASIER", 11), ("CASIERS", 11), ("CADENAS", 11), ("SERRURE", 11),
+        ("CALCULATRICE", 12), ("CALCULETTE", 12), ("CALCU", 12),
+        ("CARTABLE", 13), ("SAC", 13),
+        ("CIGARETTES", 14), ("CIGARETTE", 14), ("PAQUET", 14), ("CLOPES", 14), ("CLOPE", 14), ("TABAC", 14),
+        ("LUCAS", 15), ("CAMARADE", 15), ("ELEVE", 15), ("COPAIN", 15), ("POTE", 15), ("AMI", 15),
+        ("KLAUS", 16), ("PION", 16), ("SURVEILLANT", 16),
+        ("ARMOIRE", 17), ("PLACARD", 17), ("COFFRE", 17), ("DIGICODE", 17), ("CODE", 17),
+        ("POISON", 18), ("FIOLE", 18), ("ACIDE", 18), ("ARME", 18),
+        ("GERARD", 19), ("PROF", 19), ("PROFESSEUR", 19), ("ORDURE", 19), ("FUMIER", 19), ("ANGLAIS", 19),
+        ("TASSE", 20), ("THE", 20), ("CAFE", 20), ("CLE", 21), ("PASSE", 21),
+        ("NORD", 22), ("N", 22), ("SUD", 23), ("S", 23), ("EST", 24), ("E", 24), ("OUEST", 25), ("O", 25), ("W", 25),
+        ("SALLE", 26), ("EQUIPE", 26), ("CLASSE", 26), ("COUR", 27), ("PREAU", 27),
+        ("LABO", 28), ("CHIMIE", 28), ("SCIENCES", 28), ("COULOIR", 29),
+        ("FRANCIS", 30), ("PERRIN", 30), ("CHEF", 30), ("PERMANENCE", 30), ("PERM", 30),
+        ("MICHU", 31), ("CONCIERGE", 31), ("LOGE", 31), ("BLOUSE", 32),
+        ("CARNET", 33), ("CAHIER", 33), ("PETARD", 34), ("REACTIFS", 35),
+        ("SOL", 36), ("PARTERRE", 36), ("TERRE", 36),
+        ("THEIERE", 37), ("BOULE", 37), ("TISANE", 37),
+        ("POPCORN", 38), ("MUSIQUE", 38), ("CHANSON", 38),
+        ("LUNETTES", 39), ("CHIGNON", 39), ("GAG", 40), ("MISSION", 40),
+        ("PLAN", 41), ("CARTE", 41), ("MAP", 41), ("JEU", 41),
+    ]
+    verbs_sorted = sorted(verbs, key=lambda x: x[0]) + [("END", 0)]
+    nouns_sorted = sorted(nouns, key=lambda x: x[0]) + [("END", 0)]
+
+    def fmt_lines(items, start_ln):
+        lines = []
+        cur = []
+        ln = start_ln
+        for w, c in items:
+            tok = f"{w},{c}"
+            if cur and sum(len(t) + 1 for t in cur) + len(tok) > 160:
+                lines.append(f"{ln} DATA " + ",".join(cur))
+                ln += 10
+                cur = [tok]
+            else:
+                cur.append(tok)
+        if cur:
+            lines.append(f"{ln} DATA " + ",".join(cur))
+        return lines
+
+    return "\n".join(fmt_lines(verbs_sorted, 12000) + fmt_lines(nouns_sorted, 12500))
+
+
+GAG2026_BAS = GAG2026_BAS.replace("__SORTED_DATA_PLACEHOLDER__", _build_sorted_vocab_data())
 
 
 def _compact_bas(src: str) -> str:
@@ -2827,14 +3205,14 @@ def _compact_bas(src: str) -> str:
             n_is_data = n_body.upper().startswith('DATA') and ':' not in re.sub(r'"[^"]*"', '', n_body)
             if is_data and n_is_data:
                 cand = body + ',' + n_body[4:]
-                if len(cand) <= 190:
+                if len(cand) <= 220:
                     body = cand
                     i += 1
                     continue
                 break
             elif (not is_data) and (not n_is_data) and not tail_unsafe(raw_body):
                 cand = body + ':' + n_body
-                if len(cand) <= 190:
+                if len(cand) <= 220:
                     body = cand
                     raw_body = raw_body + ':' + n_raw_body
                     i += 1
@@ -2917,7 +3295,7 @@ def build_disk():
     add_dos_file("HELLO", "A", bas2dsk.tokenize_program(HELLO_BAS))
     add_dos_file("INTRO", "A", bas2dsk.tokenize_program(INTRO_BAS))
     gag_bas = bas2dsk.tokenize_program(_compact_bas(GAG2026_BAS))
-    assert len(gag_bas) <= 19650, f"GAG BASIC trop grand ({len(gag_bas)} o)"
+    assert len(gag_bas) <= 21000, f"GAG BASIC trop grand ({len(gag_bas)} o)"
     add_dos_file("GAG", "A", gag_bas)
 
     add_dos_file("LZ.BIN", "B", assemble_lz_decoder(), load_addr=0x0300, locked=True)

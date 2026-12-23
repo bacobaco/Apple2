@@ -8,7 +8,7 @@
     disk: null,
     error: null,
     loading: true,
-    activeTab: 'catalog',       // catalog | map | diag | info
+    activeTab: 'catalog',       // catalog | map | explorer | diag | info
     search: '',
     typeFilter: '',
     sortBy: 'disk',             // disk | name | type | sectors | addr
@@ -20,13 +20,27 @@
     previewTab: 'primary',      // primary | disasm | hex | strings | hgr
     hgrMode: 'color',           // color | mono
     hgrScale: 2,
-    hoverMapText: 'Survolez une case pour voir le detail ; cliquez pour selectionner le fichier.',
+    hoverMapText: 'Survolez une case ; cliquez un fichier ou un secteur libre/systeme pour l\'inspecter.',
+    mapSelectedUnit: null,      // { track, sector, block, loc, owner }
     layoutMode: savedUi.layoutMode || 'auto',       // auto | horizontal | vertical
     splitPctH: typeof savedUi.splitPctH === 'number' ? savedUi.splitPctH : 44,
     splitPctV: typeof savedUi.splitPctV === 'number' ? savedUi.splitPctV : 34,
     maximized: null,                                // null | left | right
     statsCollapsed: Boolean(savedUi.statsCollapsed),
-    sectorsExpanded: Boolean(savedUi.sectorsExpanded)
+    sectorsExpanded: Boolean(savedUi.sectorsExpanded),
+    // Sector / Block Explorer state
+    unitTrack: 0,
+    unitSector: 0,
+    unitBlock: 0,
+    unitBaseAddr: '0800',
+    unitViewTab: 'hex',         // structure | hex | disasm | text | strings
+    unitData: null,
+    unitLoading: false,
+    diskQuery: '',
+    diskQueryHex: false,
+    diskSearchResult: null,
+    diskSearching: false,
+    bootTab: 'disasm',          // disasm | hex | strings
   };
 
   function persistUi() {
@@ -67,10 +81,14 @@
     return Number(n || 0).toLocaleString('fr-FR');
   }
 
+  function isBlockFs(d) {
+    return d && (d.filesystem === 'ProDOS' || d.filesystem === 'Apple Pascal');
+  }
+
   function typePillClass(t) {
     if (['A', 'BAS'].includes(t)) return 'type-A';
-    if (['B', 'BIN', 'SYS'].includes(t)) return 'type-B';
-    if (['T', 'TXT'].includes(t)) return 'type-T';
+    if (['B', 'BIN', 'SYS', 'CODE', 'S16', 'CMD'].includes(t)) return 'type-B';
+    if (['T', 'TXT', 'TEXT'].includes(t)) return 'type-T';
     if (['I', 'INT'].includes(t)) return 'type-I';
     if (t === 'DIR') return 'type-DIR';
     return 'type-OTHER';
@@ -119,7 +137,7 @@
       (c.missing_vtoc_marks?.length || 0) +
       (c.orphaned_vtoc_sectors?.length || 0) +
       (c.ts_errors?.length || 0);
-    const warnings = c.over_dos_9600_warnings?.length || 0;
+    const warnings = (c.over_dos_9600_warnings?.length || 0) + (state.disk.phantom_count || 0);
     return { errors, warnings };
   }
 
@@ -135,17 +153,34 @@
     vscode.postMessage({ type: 'preview', index });
   }
 
+  function openUnitInExplorer(track, sector, block, switchToExplorer = true) {
+    state.unitTrack = track ?? 0;
+    state.unitSector = sector ?? 0;
+    if (block != null) state.unitBlock = block;
+    state.unitLoading = true;
+    if (switchToExplorer) state.activeTab = 'explorer';
+    render();
+    vscode.postMessage({
+      type: 'readUnit',
+      track: state.unitTrack,
+      sector: state.unitSector,
+      block: isBlockFs(state.disk) ? (block ?? (state.unitTrack * state.disk.sectors_per_track + state.unitSector)) : null,
+      baseAddr: state.unitBaseAddr,
+    });
+  }
+
   function renderHeader(d) {
     const { errors, warnings } = getDiagCounts();
     let statusBadge = `<span class="badge badge-ok">VTOC OK</span>`;
     if (errors > 0) {
       statusBadge = `<span class="badge badge-err">${errors} anomalie${errors > 1 ? 's' : ''}</span>`;
     } else if (warnings > 0) {
-      statusBadge = `<span class="badge badge-warn">OK (${warnings} &gt;$9600)</span>`;
+      statusBadge = `<span class="badge badge-warn">Alertes (${warnings})</span>`;
     }
 
-    const volLabel = d.filesystem === 'ProDOS' ? `/${d.volume}` : `Vol #${d.volume}`;
+    const volLabel = d.filesystem === 'ProDOS' ? `/${d.volume}` : (d.filesystem === 'Apple Pascal' ? `${d.volume}:` : `Vol #${d.volume}`);
     const orderHint = d.filesystem === 'ProDOS' ? (d.dos_order ? ' (ordre DOS)' : ' (ordre ProDOS)') : '';
+    const contLabel = d.container_meta?.container || 'RAW';
 
     return `
       <div class="rainbow-bar"></div>
@@ -162,11 +197,12 @@
           <div class="title-group">
             <div class="title-row">
               <span class="disk-title">${esc(d.disk)}</span>
+              <span class="badge badge-fs">${esc(contLabel)}</span>
               <span class="badge badge-fs">${esc(d.filesystem)}${esc(orderHint)}</span>
               <span class="badge badge-vol">${esc(volLabel)}</span>
               ${statusBadge}
             </div>
-            <div class="disk-subtitle" title="${esc(d.path)}">${esc(d.path)} &bull; SHA-256: ${esc(d.sha256_short)}</div>
+            <div class="disk-subtitle" title="${esc(d.path)}">${esc(d.path)} &bull; CRC32: ${esc(d.crc32 || '')} &bull; SHA-256: ${esc(d.sha256_short)}</div>
           </div>
         </div>
         <div class="header-actions">
@@ -184,9 +220,10 @@
   function renderStats(d) {
     const pct = d.total_units > 0 ? Math.min(100, (d.used_units / d.total_units) * 100) : 0;
     const fillColor = pct >= 95 ? '#ef4444' : (pct >= 80 ? '#f59e0b' : '#22c55e');
-    const geom = d.filesystem === 'ProDOS'
+    const geom = isBlockFs(d)
       ? `${d.total_units} blocs &times; 512 o`
       : `${d.tracks} pistes &times; ${d.sectors_per_track} sect.`;
+    const bootStartup = d.dos_system?.startup_program ? ` • Boot: ${d.dos_system.startup_program}` : '';
 
     return `
       <div class="stats-strip ${state.statsCollapsed || state.maximized === 'right' ? 'collapsed' : ''}">
@@ -203,17 +240,17 @@
         <div class="stat-card">
           <div class="stat-label">Fichiers actifs</div>
           <div class="stat-value">${d.active_count}</div>
-          <div class="stat-sub">${d.locked_count} verrouille${d.locked_count > 1 ? 's' : ''}${d.hgr_candidates.length ? ` &bull; ${d.hgr_candidates.length} HGR?` : ''}</div>
+          <div class="stat-sub">${d.locked_count} verr.${d.hgr_candidates.length ? ` &bull; ${d.hgr_candidates.length} HGR?` : ''}${esc(bootStartup)}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Geometrie</div>
+          <div class="stat-label">Geometrie &amp; Boot</div>
           <div class="stat-value" style="font-size:12.5px">${geom}</div>
-          <div class="stat-sub">Taille fichier : ${fmtBytes(d.host_size)}</div>
+          <div class="stat-sub">Fichier : ${fmtBytes(d.host_size)} &bull; ${d.boot_info.present ? `Boot ${d.boot_info.nonzero_bytes} o` : 'Boot vide'}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Alertes memoire</div>
-          <div class="stat-value" style="color:${d.over_limit_count > 0 ? '#fbbf24' : '#4ade80'}">${d.over_limit_count} &gt;$9600</div>
-          <div class="stat-sub">${d.boot_info.present ? `Boot detecte (${d.boot_info.nonzero_bytes} o)` : 'Boot vide'}</div>
+          <div class="stat-label">Caches &amp; Memoire</div>
+          <div class="stat-value" style="color:${(d.over_limit_count + (d.phantom_count || 0)) > 0 ? '#fbbf24' : '#4ade80'}">${d.phantom_count || 0} fantomes &bull; ${d.over_limit_count} &gt;$9600</div>
+          <div class="stat-sub">${d.dos_system ? esc(d.dos_system.dos_variant) : (d.prodos_meta?.creation ? `Cree: ${d.prodos_meta.creation}` : esc(d.filesystem))}</div>
         </div>
       </div>
     `;
@@ -232,6 +269,9 @@
         </button>
         <button class="main-tab ${state.activeTab === 'map' ? 'active' : ''}" data-tab="map">
           Carte VTOC / Bitmap
+        </button>
+        <button class="main-tab ${state.activeTab === 'explorer' ? 'active' : ''}" data-tab="explorer">
+          Explorateur Secteurs / Recherche
         </button>
         <button class="main-tab ${state.activeTab === 'diag' ? 'active' : ''}" data-tab="diag">
           Diagnostic &amp; Memoire ${diagBadge}
@@ -297,8 +337,8 @@
                   <th style="width:20px" title="Verrouille">*</th>
                   <th data-sort="type">Type${sortArrow('type')}</th>
                   <th data-sort="name">Nom${sortArrow('name')}</th>
-                  <th data-sort="sectors" style="text-align:right">${d.filesystem === 'ProDOS' ? 'Blocs' : 'Sect.'}${sortArrow('sectors')}</th>
-                  <th data-sort="disk">${d.filesystem === 'ProDOS' ? 'Cle' : 'T/S'}${sortArrow('disk')}</th>
+                  <th data-sort="sectors" style="text-align:right">${isBlockFs(d) ? 'Blocs' : 'Sect.'}${sortArrow('sectors')}</th>
+                  <th data-sort="disk">${isBlockFs(d) ? 'Cle/Bl' : 'T/S'}${sortArrow('disk')}</th>
                   <th data-sort="addr">Adr.${sortArrow('addr')}</th>
                   <th style="text-align:right">Octets</th>
                 </tr>
@@ -322,7 +362,7 @@
       return `
         <div class="empty-state">
           <div style="font-size:15px;font-weight:600;">Selectionnez un fichier dans le catalogue</div>
-          <div>Apercu instantane : Applesoft BASIC, Integer BASIC, Source S-C Assembler, Texte Apple II, Desassemblage 6502, Hex Dump, Chaines ASCII et Images HGR (280&times;192).</div>
+          <div>Apercu instantane : Applesoft BASIC, Integer BASIC, Source S-C Assembler, Texte Apple II, Desassemblage 6502, Empreinte ROM/Hardware, Hex Dump, Chaines ASCII et Images HGR (280&times;192).</div>
         </div>
       `;
     }
@@ -339,12 +379,18 @@
     const metaParts = [
       `Type: ${p.type}`,
       `${p.units} ${p.unit_label.toLowerCase()}`,
-      `${fmtInt(p.byte_len)} octets`,
-      p.ts
+      `${fmtInt(p.byte_len)} o (alloue ${fmtInt(p.alloc_bytes)} o, slack ${fmtInt(p.slack_bytes)} o)`,
+      p.ts,
+      `CRC32: ${p.crc32}`,
+      `Entropie: ${p.entropy}`
     ];
     if (p.load_addr) {
       metaParts.push(p.end_addr && p.end_addr !== p.load_addr ? `${p.load_addr}..${p.end_addr}` : p.load_addr);
     }
+    if (p.access) metaParts.push(`Acces: ${p.access}`);
+    if (p.storage_label) metaParts.push(p.storage_label);
+    if (p.created) metaParts.push(`Cree: ${p.created}`);
+    if (p.modified) metaParts.push(`Mod: ${p.modified}`);
     if (p.locked) metaParts.push('Verrouille (*)');
     if (p.deleted) metaParts.push('SUPPRIME');
 
@@ -365,6 +411,13 @@
     if (!tabs.some((t) => t.id === state.previewTab)) {
       state.previewTab = 'primary';
     }
+
+    const fpStrip = (p.apple2_hits && p.apple2_hits.length)
+      ? `<div class="fp-strip">
+           <span style="color:var(--fg-muted);font-weight:600">Appels Apple II :</span>
+           ${p.apple2_hits.map((h) => `<span class="fp-tag cat-${esc(h.cat)}" title="${esc(h.addr)} (${h.count}x)">${esc(h.label)}${h.count > 1 ? ` &times;${h.count}` : ''}</span>`).join('')}
+         </div>`
+      : '';
 
     let bodyHtml = '';
     if (state.previewTab === 'hgr') {
@@ -402,12 +455,12 @@
       ? `
         <div class="sector-footer">
           <button id="btn-toggle-sectors" class="sector-toggle">
-            <span>${p.sector_count_listed} secteurs utilises</span>
+            <span>${p.sector_count_listed} secteurs utilises (cliquer un chip pour inspecter)</span>
             <span>${state.sectorsExpanded ? '&#9662; Masquer' : '&#9656; Afficher'}</span>
           </button>
           ${state.sectorsExpanded ? `
             <div class="sector-chips">
-              ${p.sector_sample.map((s) => `<span class="chip">${esc(s)}</span>`).join('')}
+              ${p.sector_sample.map((s) => `<span class="chip clickable" data-jump-ts="${esc(s)}">${esc(s)}</span>`).join('')}
               ${p.sector_count_listed > p.sector_sample.length ? `<span class="chip">+${p.sector_count_listed - p.sector_sample.length} autres...</span>` : ''}
             </div>
           ` : ''}
@@ -435,6 +488,7 @@
       <div class="preview-tabs">
         ${tabs.map((t) => `<button class="pv-tab ${state.previewTab === t.id ? 'active' : ''}" data-pvtab="${t.id}">${esc(t.label)}</button>`).join('')}
       </div>
+      ${fpStrip}
       ${warnings.length ? `<div class="warning-banner">${warnings.map((w) => `&#9888; ${esc(w)}`).join('<br/>')}</div>` : ''}
       <div class="preview-body">${bodyHtml}</div>
       ${sectorFooter}
@@ -443,12 +497,14 @@
 
   function renderMapTab(d) {
     const selEntry = state.selectedIndex != null ? d.entries.find((e) => e.index === state.selectedIndex) : null;
+    const mu = state.mapSelectedUnit;
     return `
       <div class="scroll-panel">
         <div class="section-card map-layout">
-          <h3>Carte d'occupation ${d.filesystem === 'ProDOS' ? 'Bitmap ProDOS' : 'VTOC DOS 3.3'}</h3>
+          <h3>Carte d'occupation ${isBlockFs(d) ? `Bitmap ${d.filesystem}` : `VTOC ${d.filesystem}`}</h3>
           <div class="map-legend">
-            <span class="legend-item"><span class="swatch" style="background:#22c55e"></span>Libre</span>
+            <span class="legend-item"><span class="swatch" style="background:#22c55e"></span>Libre (vide)</span>
+            <span class="legend-item"><span class="swatch" style="background:#a855f7"></span>Libre non-vide (fantome/cache!)</span>
             <span class="legend-item"><span class="swatch" style="background:#3b82f6"></span>Occupe (donnees)</span>
             <span class="legend-item"><span class="swatch" style="background:#64748b"></span>Boot / Systeme</span>
             <span class="legend-item"><span class="swatch" style="background:#f59e0b"></span>VTOC / Catalogue / Racine</span>
@@ -457,11 +513,147 @@
           </div>
           <div class="map-status">
             <span id="map-hover-text">${esc(state.hoverMapText)}</span>
-            ${selEntry ? `<span>Selection : <strong>${esc(selEntry.name)}</strong> <button id="btn-clear-sel" style="margin-left:6px;padding:1px 6px;font-size:11px">Effacer</button></span>` : ''}
+            <span style="display:flex;align-items:center;gap:6px">
+              ${mu ? `<button id="btn-map-inspect-unit" class="primary" style="padding:2px 8px;font-size:11px">Inspecter ${esc(mu.loc)}</button>` : ''}
+              ${selEntry ? `<span>Selection : <strong>${esc(selEntry.name)}</strong> <button id="btn-clear-sel" style="margin-left:4px;padding:1px 6px;font-size:11px">Effacer</button></span>` : ''}
+            </span>
           </div>
           <div class="map-canvas-wrap">
             <canvas id="vtoc-canvas"></canvas>
           </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderExplorerTab(d) {
+    const blkFs = isBlockFs(d);
+    const u = state.unitData;
+    const phantoms = d.phantom_sectors || [];
+    const orphans = d.check?.orphaned_vtoc_sectors || [];
+    const sr = state.diskSearchResult;
+
+    const unitTabs = [
+      ...(u && u.structure_text ? [{ id: 'structure', label: 'Structure Decodee' }] : []),
+      { id: 'hex', label: 'Hex + ASCII' },
+      { id: 'disasm', label: `Desassemblage 6502 ($${state.unitBaseAddr})` },
+      { id: 'text', label: 'Texte Apple II' },
+      { id: 'strings', label: 'Chaines' },
+    ];
+    if (!unitTabs.some((t) => t.id === state.unitViewTab)) {
+      state.unitViewTab = (u && u.structure_text) ? 'structure' : 'hex';
+    }
+
+    let unitBody = `<div class="empty-state"><div>Selectionnez une piste/secteur ou un bloc, ou lancez une recherche globale sur la disquette.</div></div>`;
+    if (state.unitLoading) {
+      unitBody = `<div class="empty-state"><div class="spinner"></div><div>Lecture du secteur/bloc...</div></div>`;
+    } else if (u) {
+      const content =
+        state.unitViewTab === 'structure' ? u.structure_text :
+        state.unitViewTab === 'disasm' ? u.disasm_text :
+        state.unitViewTab === 'text' ? u.apple_text :
+        state.unitViewTab === 'strings' ? u.strings_text :
+        u.hex_text;
+      unitBody = `
+        <div class="preview-header">
+          <div>
+            <div class="preview-title">${esc(u.loc)} &bull; ${u.nonzero}/${u.size} octets non nuls</div>
+            <div class="preview-meta">
+              Proprietaire : ${u.owner ? `${esc(u.owner.name)} (${esc(u.owner.role)})` : 'Aucun (Libre / Systeme / Cache)'}
+              &bull; CRC32: ${esc(u.crc32)} &bull; Entropie: ${u.entropy} &bull; ASCII: ${u.ascii_pct}%
+            </div>
+          </div>
+          <div class="preview-actions">
+            <label style="font-size:11px;color:var(--fg-muted)">Base 6502 :
+              <select id="unit-base-addr">
+                ${['0800', '4000', '6000', '9D00', 'B800', '0000'].map((a) => `<option value="${a}" ${state.unitBaseAddr === a ? 'selected' : ''}>$${a}</option>`).join('')}
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="preview-tabs">
+          ${unitTabs.map((t) => `<button class="pv-tab ${state.unitViewTab === t.id ? 'active' : ''}" data-unittab="${t.id}">${esc(t.label)}</button>`).join('')}
+        </div>
+        <div class="preview-body"><pre class="code-view">${esc(content)}</pre></div>
+      `;
+    }
+
+    const searchResultsHtml = state.diskSearching
+      ? `<div style="padding:12px;color:var(--fg-muted)">Recherche sur toute la disquette...</div>`
+      : (sr ? (
+          sr.hits.length
+            ? `<div style="margin-bottom:6px;font-size:11px;color:var(--fg-muted)">${sr.hits.length} resultat${sr.hits.length > 1 ? 's' : ''}${sr.truncated ? ' (limite a 150)' : ''}</div>` +
+              sr.hits.map((h) => `
+                <div class="search-hit" data-hit-t="${h.track}" data-hit-s="${h.sector}" data-hit-b="${h.block ?? ''}">
+                  <div style="display:flex;justify-content:space-between;font-weight:700;color:var(--accent)">
+                    <span>${esc(h.loc)} ${esc(h.offset)}</span>
+                    <span style="color:var(--fg-muted);font-weight:400">${esc(h.owner)}</span>
+                  </div>
+                  <div style="color:var(--fg);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.context)}</div>
+                </div>
+              `).join('')
+            : `<div style="padding:10px;color:var(--fg-muted)">Aucune occurrence trouvee pour "${esc(sr.query)}".</div>`
+        ) : `<div style="padding:8px;color:var(--fg-muted);font-size:11.5px">Saisissez une chaine (ex: CATALOG, COPYRIGHT, HGR) ou des octets hex (ex: 20 ED FD) pour scanner tous les secteurs.</div>`);
+
+    return `
+      <div class="explorer-layout">
+        <div class="explorer-bar">
+          ${blkFs ? `
+            <label>Bloc : <input id="inp-unit-block" type="number" min="0" max="${Math.max(0, d.total_units - 1)}" value="${state.unitBlock}" /></label>
+          ` : `
+            <label>Piste (T) : <input id="inp-unit-track" type="number" min="0" max="${Math.max(0, d.tracks - 1)}" value="${state.unitTrack}" /></label>
+            <label>Secteur (S) : <input id="inp-unit-sector" type="number" min="0" max="${Math.max(0, d.sectors_per_track - 1)}" value="${state.unitSector}" /></label>
+          `}
+          <button id="btn-unit-prev" title="Secteur / bloc precedent">&lt; Prec.</button>
+          <button id="btn-unit-go" class="primary">Lire</button>
+          <button id="btn-unit-next" title="Secteur / bloc suivant">Suiv. &gt;</button>
+          <span style="border-left:1px solid var(--border);height:18px;margin:0 2px"></span>
+          ${blkFs ? `
+            <button class="unit-jump" data-jt="0" data-js="0" data-jb="0">Boot B0</button>
+            <button class="unit-jump" data-jt="0" data-js="2" data-jb="2">Racine B2</button>
+          ` : `
+            <button class="unit-jump" data-jt="0" data-js="0">Boot T00/S00</button>
+            <button class="unit-jump" data-jt="17" data-js="0">VTOC T17/S00</button>
+            <button class="unit-jump" data-jt="17" data-js="15">Cat T17/S15</button>
+            <button class="unit-jump" data-jt="3" data-js="0">Piste 3 T03/S00</button>
+          `}
+        </div>
+        <div class="explorer-split">
+          <div class="explorer-side">
+            <div class="toolbar" style="flex-direction:column;align-items:stretch;gap:6px">
+              <div style="display:flex;gap:6px">
+                <input id="inp-disk-search" class="search-input" type="text" placeholder="Rechercher sur la disquette..." value="${esc(state.diskQuery)}" />
+                <button id="btn-disk-search" class="primary">Chercher</button>
+              </div>
+              <label class="checkbox-label">
+                <input id="chk-disk-hex" type="checkbox" ${state.diskQueryHex ? 'checked' : ''} />
+                Sequence hexadecimale (ex: 20 ED FD)
+              </label>
+            </div>
+            <div class="explorer-results">
+              ${searchResultsHtml}
+              ${phantoms.length ? `
+                <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
+                  <div style="font-weight:700;color:#c084fc;margin-bottom:4px">Secteurs libres non-vides (${phantoms.length})</div>
+                  <div style="display:flex;flex-wrap:wrap;gap:4px">
+                    ${phantoms.slice(0, 60).map((ph) => `<span class="chip clickable unit-jump-chip" data-jt="${ph.track}" data-js="${ph.sector}" data-jb="${ph.block ?? ''}" title="${ph.nonzero}/${ph.size} o : ${esc(ph.preview)}">${esc(ph.loc)}</span>`).join('')}
+                  </div>
+                </div>
+              ` : ''}
+              ${orphans.length ? `
+                <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
+                  <div style="font-weight:700;color:#fbbf24;margin-bottom:4px">Secteurs occupes orphelins (${orphans.length})</div>
+                  <div style="display:flex;flex-wrap:wrap;gap:4px">
+                    ${orphans.slice(0, 60).map((o) => {
+                      const m = /^T(\d+)\/S(\d+)$/.exec(o);
+                      return m ? `<span class="chip clickable unit-jump-chip" data-jt="${Number(m[1])}" data-js="${Number(m[2])}">${esc(o)}</span>` : `<span class="chip">${esc(o)}</span>`;
+                    }).join('')}
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+          <div class="explorer-main">${unitBody}</div>
         </div>
       </div>
     `;
@@ -473,7 +665,7 @@
       { key: 'duplicate_catalog_names', label: 'Doublons dans le catalogue', cls: 'err' },
       { key: 'overlapping_sectors', label: 'Secteurs chevauchants (corrompus)', cls: 'err' },
       { key: 'missing_vtoc_marks', label: 'Secteurs utilises mais marques libres en VTOC', cls: 'err' },
-      { key: 'orphaned_vtoc_sectors', label: 'Secteurs orphelins marques occupes en VTOC', cls: 'warn' },
+      { key: 'orphaned_vtoc_sectors', label: 'Secteurs orphelins marques occupes en VTOC (donnees sans entree catalogue)', cls: 'warn', clickable: true },
       { key: 'ts_errors', label: 'Erreurs de chainage T/S list', cls: 'err' },
       { key: 'over_dos_9600_warnings', label: 'Binaires depassant la limite DOS 3.3 ($9600)', cls: 'warn' }
     ];
@@ -484,6 +676,20 @@
       : groups.map((g) => {
           const items = c[g.key] || [];
           if (!items.length) return '';
+          if (g.clickable) {
+            return `
+              <div class="diag-group ${g.cls}">
+                <strong>${esc(g.label)} (${items.length})</strong> — cliquer un secteur pour l'inspecter :
+                <div class="sector-chips" style="padding:6px 0 0 0">
+                  ${items.slice(0, 80).map((it) => {
+                    const m = /^T(\d+)\/S(\d+)$/.exec(it);
+                    return m ? `<span class="chip clickable unit-jump-chip" data-jt="${Number(m[1])}" data-js="${Number(m[2])}">${esc(it)}</span>` : `<span class="chip">${esc(it)}</span>`;
+                  }).join('')}
+                  ${items.length > 80 ? `<span class="chip">+${items.length - 80} autres</span>` : ''}
+                </div>
+              </div>
+            `;
+          }
           return `
             <div class="diag-group ${g.cls}">
               <strong>${esc(g.label)} (${items.length})</strong>
@@ -494,7 +700,30 @@
           `;
         }).join('');
 
-    // Carte memoire 64 Ko
+    const phantoms = d.phantom_sectors || [];
+    const phantomHtml = phantoms.length
+      ? `<div class="diag-group warn">
+           <strong>Secteurs / Blocs marques LIBRES mais contenant des donnees (${phantoms.length})</strong> — restes de fichiers supprimes ou donnees cachees :
+           <div class="sector-chips" style="padding:6px 0 0 0">
+             ${phantoms.slice(0, 80).map((ph) => `<span class="chip clickable unit-jump-chip" data-jt="${ph.track}" data-js="${ph.sector}" data-jb="${ph.block ?? ''}" title="${ph.nonzero}/${ph.size} o : ${esc(ph.preview)}">${esc(ph.loc)} (${ph.nonzero}o)</span>`).join('')}
+           </div>
+         </div>`
+      : `<div class="diag-group ok"><strong>Secteurs libres propres.</strong> Aucune donnee fantome dans les zones marquees libres.</div>`;
+
+    const ds = d.dos_system;
+    const dosHtml = ds ? `
+      <div class="section-card">
+        <h3>Analyse systeme DOS (Pistes 0 a 2)</h3>
+        <div class="kv-grid">
+          <div class="kv-row"><span class="kv-k">Variante DOS detectee</span><span class="kv-v">${esc(ds.dos_variant)}</span></div>
+          <div class="kv-row"><span class="kv-k">Programme lance au boot</span><span class="kv-v">${esc(ds.startup_program || 'Aucun / inconnu')}</span></div>
+          <div class="kv-row"><span class="kv-k">Secteurs systemes non-nuls</span><span class="kv-v">${ds.boot_sectors_nonzero} / ${d.sectors_per_track * 3}</span></div>
+          <div class="kv-row"><span class="kv-k">Commandes DOS standard</span><span class="kv-v">${ds.present_commands_count} / 28 presentes</span></div>
+        </div>
+        ${ds.missing_commands && ds.missing_commands.length ? `<div style="margin-top:8px;font-size:11.5px;color:#fbbf24">Commandes absentes / neutralisees : <span style="font-family:var(--mono)">${esc(ds.missing_commands.join(', '))}</span></div>` : ''}
+      </div>
+    ` : '';
+
     const dosLinePct = (0x9600 / 0x10000) * 100;
     const hgr1L = (0x2000 / 0x10000) * 100, hgr1W = (0x2000 / 0x10000) * 100;
     const hgr2L = (0x4000 / 0x10000) * 100, hgr2W = (0x2000 / 0x10000) * 100;
@@ -521,9 +750,11 @@
     return `
       <div class="scroll-panel">
         <div class="section-card">
-          <h3>Verification de coherence &amp; integrite</h3>
+          <h3>Verification de coherence &amp; donnees cachees</h3>
           ${diagHtml}
+          ${phantomHtml}
         </div>
+        ${dosHtml}
         <div class="section-card">
           <h3>Carte memoire Apple II (64 Ko) — Zones de chargement</h3>
           <div class="map-legend" style="margin-bottom:8px">
@@ -547,6 +778,74 @@
     `;
   }
 
+  function renderContainerSection(d) {
+    const cm = d.container_meta || {};
+    const rows = [
+      ['Conteneur', cm.container || 'RAW'],
+      ['Taille fichier hote', `${fmtInt(d.host_size)} octets (${fmtBytes(d.host_size)})`],
+      ['CRC32', d.crc32 || '-'],
+      ['MD5', d.md5 || '-'],
+      ['SHA-256', d.sha256_full || d.sha256_short],
+    ];
+    if (cm.container === '2IMG') {
+      rows.push(['Createur 2IMG', cm.creator || '-'], ['Format 2IMG', cm.image_format || '-'], ['Verrouille', cm.locked ? 'Oui' : 'Non']);
+      if (cm.blocks_declared) rows.push(['Blocs declares', cm.blocks_declared]);
+      if (cm.comment) rows.push(['Commentaire 2IMG', cm.comment]);
+    } else if (cm.container && cm.container.startsWith('WOZ')) {
+      const inf = cm.info || {};
+      rows.push(
+        ['CRC32 WOZ interne', cm.crc_valid ? 'Valide' : 'Invalide'],
+        ['Chunks presents', (cm.chunks || []).join(', ')],
+        ['Type support', inf.disk_type || '-'],
+        ['Createur WOZ', inf.creator || '-'],
+        ['Format boot declare', inf.boot_sector_format || '-'],
+        ['Protection ecriture', inf.write_protected ? 'Oui' : 'Non'],
+        ['Pistes synchronisees', inf.synchronized ? 'Oui' : 'Non'],
+        ['Bit timing optimal', inf.optimal_bit_timing_ns ? `${inf.optimal_bit_timing_ns} ns` : '-'],
+        ['Materiel compatible', (inf.compatible_hardware || []).join(', ') || '-'],
+        ['RAM requise', inf.required_ram_kb ? `${inf.required_ram_kb} Ko` : '-'],
+        ['Demi/quart de pistes', (cm.half_or_quarter_tracks || []).length ? cm.half_or_quarter_tracks.join(', ') : 'Aucun']
+      );
+    } else if (cm.container === 'DiskCopy 4.2') {
+      rows.push(['Label DiskCopy', cm.dc_label || '-']);
+    }
+
+    const wozMetaHtml = (cm.meta && Object.keys(cm.meta).length)
+      ? `<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
+           <div style="font-weight:700;font-size:12px;margin-bottom:6px">Metadonnees WOZ (META)</div>
+           <div class="kv-grid">
+             ${Object.entries(cm.meta).map(([k, v]) => `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`).join('')}
+           </div>
+         </div>`
+      : '';
+
+    const gcrTracks = cm.gcr_tracks || [];
+    const gcrHtml = gcrTracks.length
+      ? `<div class="section-card">
+           <h3>Decodage GCR physique par piste (${gcrTracks.length} pistes)</h3>
+           <div style="max-height:240px;overflow:auto">
+             <table class="gcr-table">
+               <thead><tr><th>Piste</th><th>Format</th><th>Secteurs valides</th><th>En-tetes addr</th><th>CRC err</th><th>Nibbles</th><th>Prologues</th></tr></thead>
+               <tbody>
+                 ${gcrTracks.map((g) => `<tr><td>T${String(g.track).padStart(2, '0')}</td><td>${esc(g.kind)}</td><td>${g.valid_sectors}</td><td>${g.addr_headers}</td><td style="color:${g.bad_checksums ? '#f87171' : 'var(--fg-muted)'}">${g.bad_checksums}</td><td>${g.nibbles}</td><td>${esc((g.prologues || []).join(', '))}</td></tr>`).join('')}
+               </tbody>
+             </table>
+           </div>
+         </div>`
+      : '';
+
+    return `
+      <div class="section-card">
+        <h3>Conteneur &amp; Empreintes cryptographiques</h3>
+        <div class="kv-grid">
+          ${rows.map(([k, v]) => `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`).join('')}
+        </div>
+        ${wozMetaHtml}
+      </div>
+      ${gcrHtml}
+    `;
+  }
+
   function renderInfoTab(d) {
     const maxUnits = Math.max(1, ...(d.type_counts || []).map((x) => x.units));
     const typesHtml = (d.type_counts || []).map((tc) => {
@@ -555,12 +854,13 @@
         <div class="type-bar-row">
           <div><span class="type-pill ${typePillClass(tc.type)}">${esc(tc.type)}</span></div>
           <div class="type-bar-track"><div class="type-bar-fill" style="width:${w.toFixed(1)}%"></div></div>
-          <div style="text-align:right;color:var(--fg-muted)">${tc.count} fich. &bull; ${tc.units} u.</div>
+          <div style="text-align:right;color:var(--fg-muted)">${tc.count} fich. &bull; ${tc.units} u. (${fmtBytes(tc.bytes)})</div>
         </div>
       `;
     }).join('');
 
     const v = d.vtoc_meta;
+    const pm = d.prodos_meta;
     const vtocHtml = v ? `
       <div class="kv-grid">
         <div class="kv-row"><span class="kv-k">Numero de volume</span><span class="kv-v">${v.volume}</span></div>
@@ -572,20 +872,38 @@
         <div class="kv-row"><span class="kv-k">Pistes &times; Secteurs</span><span class="kv-v">${v.tracks} &times; ${v.sectors_per_track}</span></div>
         <div class="kv-row"><span class="kv-k">Octets par secteur</span><span class="kv-v">${v.bytes_per_sector}</span></div>
       </div>
-    ` : `
+    ` : (d.filesystem === 'ProDOS' ? `
       <div class="kv-grid">
         <div class="kv-row"><span class="kv-k">Nom du volume</span><span class="kv-v">/${esc(d.volume)}</span></div>
         <div class="kv-row"><span class="kv-k">Ordre des secteurs</span><span class="kv-v">${d.dos_order ? 'DOS 3.3 (.dsk/.do)' : 'ProDOS (.po)'}</span></div>
         <div class="kv-row"><span class="kv-k">Blocs totaux</span><span class="kv-v">${d.total_units}</span></div>
         <div class="kv-row"><span class="kv-k">Taille de bloc</span><span class="kv-v">512 octets</span></div>
+        ${pm ? `
+          <div class="kv-row"><span class="kv-k">Date creation volume</span><span class="kv-v">${esc(pm.creation || '-')}</span></div>
+          <div class="kv-row"><span class="kv-k">Permissions volume</span><span class="kv-v">${esc(pm.access || '-')}</span></div>
+          <div class="kv-row"><span class="kv-k">Bloc Bitmap</span><span class="kv-v">B${String(pm.bitmap_block || 0).padStart(4, '0')}</span></div>
+          <div class="kv-row"><span class="kv-k">Version ProDOS</span><span class="kv-v">${pm.version ?? '-'} (min ${pm.min_version ?? '-'})</span></div>
+        ` : ''}
       </div>
-    `;
+    ` : `
+      <div class="kv-grid">
+        <div class="kv-row"><span class="kv-k">Systeme de fichiers</span><span class="kv-v">${esc(d.filesystem)}</span></div>
+        <div class="kv-row"><span class="kv-k">Volume</span><span class="kv-v">${esc(d.volume)}</span></div>
+        <div class="kv-row"><span class="kv-k">Unites</span><span class="kv-v">${d.total_units} &times; ${d.bytes_per_sector} o</span></div>
+      </div>
+    `);
 
     const b = d.boot_info;
+    const bootContent =
+      state.bootTab === 'hex' ? (b.hex_full || b.hex_head || '') :
+      state.bootTab === 'strings' ? ((b.strings || []).join('\n') || '(aucune chaine)') :
+      (b.disasm || '(vide)');
+
     return `
       <div class="scroll-panel">
+        ${renderContainerSection(d)}
         <div class="section-card">
-          <h3>Metadonnees ${d.filesystem === 'ProDOS' ? 'Volume ProDOS' : 'VTOC DOS 3.3'}</h3>
+          <h3>Metadonnees ${esc(d.filesystem)}</h3>
           ${vtocHtml}
         </div>
         <div class="section-card">
@@ -595,8 +913,12 @@
             <div class="kv-row"><span class="kv-k">Premier octet</span><span class="kv-v">${esc(b.first_byte || '-')}</span></div>
             <div class="kv-row"><span class="kv-k">Octets non nuls</span><span class="kv-v">${b.nonzero_bytes ?? 0} / ${b.size ?? 0}</span></div>
           </div>
-          ${b.hex_head ? `<div class="hex-box">${esc(b.hex_head)}</div>` : ''}
-          ${b.strings && b.strings.length ? `<div style="margin-top:8px;font-size:11.5px;color:var(--fg-muted)">Chaines detectees : <span style="font-family:var(--mono);color:var(--fg)">${b.strings.map((s) => esc(s)).join(' &bull; ')}</span></div>` : ''}
+          <div class="preview-tabs" style="margin-bottom:8px;border:1px solid var(--border);border-radius:4px">
+            <button class="pv-tab ${state.bootTab === 'disasm' ? 'active' : ''}" data-boottab="disasm">Desassemblage 6502 ($0800)</button>
+            <button class="pv-tab ${state.bootTab === 'hex' ? 'active' : ''}" data-boottab="hex">Hex complet (${b.size ?? 256} o)</button>
+            <button class="pv-tab ${state.bootTab === 'strings' ? 'active' : ''}" data-boottab="strings">Chaines (${(b.strings || []).length})</button>
+          </div>
+          <div class="hex-box" style="max-height:280px;overflow:auto">${esc(bootContent)}</div>
         </div>
         <div class="section-card">
           <h3>Repartition par type de fichier</h3>
@@ -673,7 +995,7 @@
     const d = state.disk;
     if (!canvas || !d) return;
 
-    const isProdos = d.filesystem === 'ProDOS';
+    const blkFs = isBlockFs(d);
     const rows = Math.max(1, d.track_maps.length);
     const cols = Math.max(1, d.sectors_per_track);
     const cellW = rows > 60 ? 12 : 20;
@@ -692,18 +1014,19 @@
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    // Highlight du fichier selectionne
     const hlMap = new Map();
     if (state.selectedIndex != null && d.file_sectors) {
       const list = d.file_sectors[String(state.selectedIndex)] || [];
       for (const item of list) {
-        if (isProdos) {
+        if (blkFs) {
           hlMap.set(String(item[0]), item[1]);
         } else {
           hlMap.set(`${item[0]},${item[1]}`, item[2]);
         }
       }
     }
+
+    const hiddenMap = d.hidden_map || {};
 
     ctx.font = '10px Consolas, monospace';
     ctx.textBaseline = 'middle';
@@ -712,7 +1035,7 @@
     for (let s = 0; s < cols; s++) {
       if (cols <= 16 || s % 2 === 0) {
         ctx.textAlign = 'right';
-        ctx.fillText(isProdos ? `+${String(s).padStart(2, '0')}` : `S${String(s).padStart(2, '0')}`, padL - 6, padT + s * cellH + cellH / 2);
+        ctx.fillText(blkFs ? `+${String(s).padStart(2, '0')}` : `S${String(s).padStart(2, '0')}`, padL - 6, padT + s * cellH + cellH / 2);
       }
     }
 
@@ -720,15 +1043,16 @@
     ctx.textAlign = 'center';
     for (let t = 0; t < rows; t++) {
       if (t % step === 0) {
-        ctx.fillText(isProdos ? `${t * cols}` : `${String(t).padStart(2, '0')}`, padL + t * cellW + cellW / 2, padT - 10);
+        ctx.fillText(blkFs ? `${t * cols}` : `${String(t).padStart(2, '0')}`, padL + t * cellW + cellW / 2, padT - 10);
       }
       const mapRow = d.track_maps[t] || '';
       for (let s = 0; s < cols; s++) {
         if (s >= mapRow.length) continue;
         const ch = mapRow[s];
         const blkId = t * cols + s;
-        const key = isProdos ? String(blkId) : `${t},${s}`;
+        const key = blkFs ? String(blkId) : `${t},${s}`;
         const hlRole = hlMap.get(key);
+        const hiddenNz = hiddenMap[key] || 0;
 
         let color;
         if (hlRole === 'ts' || hlRole === 'idx') {
@@ -736,14 +1060,14 @@
         } else if (hlRole === 'data') {
           color = '#ec4899';
         } else if (ch === '.') {
-          color = '#22c55e';
-        } else if (!isProdos && t < 3) {
+          color = hiddenNz > 0 ? '#a855f7' : '#22c55e';
+        } else if (!blkFs && d.filesystem.startsWith('DOS 3.') && t < 3) {
           color = '#64748b';
-        } else if (!isProdos && t === 17) {
+        } else if (!blkFs && d.filesystem.startsWith('DOS 3.') && t === 17) {
           color = '#f59e0b';
-        } else if (isProdos && blkId < 2) {
+        } else if (blkFs && blkId < 2) {
           color = '#64748b';
-        } else if (isProdos && blkId < 6) {
+        } else if (blkFs && blkId < 6) {
           color = '#f59e0b';
         } else {
           color = '#3b82f6';
@@ -766,19 +1090,24 @@
       const mapRow = d.track_maps[t] || '';
       if (s >= mapRow.length) return null;
       const blkId = t * cols + s;
-      const key = isProdos ? String(blkId) : `${t},${s}`;
+      const key = blkFs ? String(blkId) : `${t},${s}`;
       const owner = d.sector_owners ? d.sector_owners[key] : null;
+      const hiddenNz = hiddenMap[key] || 0;
       const ch = mapRow[s];
-      let label = ch === '.' ? 'Libre' : 'Occupe';
+      let label = ch === '.' ? (hiddenNz > 0 ? `Libre NON-VIDE (${hiddenNz} o)` : 'Libre') : 'Occupe (orphelin/systeme)';
       if (ch !== '.') {
-        if (!isProdos && t < 3) label = 'DOS 3.3 (Boot / Systeme)';
-        else if (!isProdos && t === 17) label = 'VTOC / Catalogue';
-        else if (isProdos && blkId < 2) label = 'Boot ProDOS';
-        else if (isProdos && blkId < 6) label = 'Repertoire Racine';
+        if (!blkFs && d.filesystem.startsWith('DOS 3.') && t < 3) label = 'DOS (Boot / Systeme)';
+        else if (!blkFs && d.filesystem.startsWith('DOS 3.') && t === 17) label = 'VTOC / Catalogue';
+        else if (blkFs && blkId < 2) label = `Boot ${d.filesystem}`;
+        else if (blkFs && blkId < 6) label = 'Repertoire Racine';
       }
-      const loc = isProdos ? `Bloc #${blkId}` : `T${String(t).padStart(2, '0')}/S${String(s).padStart(2, '0')}`;
+      const loc = blkFs ? `Bloc #${blkId}` : `T${String(t).padStart(2, '0')}/S${String(s).padStart(2, '0')}`;
       const roleTxt = owner ? ` (${owner.role === 'ts' || owner.role === 'idx' ? 'liste T/S / index' : 'donnees'})` : '';
       return {
+        track: t,
+        sector: s,
+        block: blkFs ? blkId : null,
+        loc,
         owner,
         text: owner ? `${loc} — ${owner.name}${roleTxt}` : `${loc} — ${label}`
       };
@@ -791,14 +1120,18 @@
       if (hit) {
         state.hoverMapText = hit.text;
         txtEl.textContent = hit.text;
-        canvas.style.cursor = hit.owner ? 'pointer' : 'crosshair';
+        canvas.style.cursor = 'pointer';
       }
     };
 
     canvas.onclick = (ev) => {
       const hit = hitTest(ev);
-      if (hit && hit.owner) {
-        selectFile(hit.owner.index, true);
+      if (!hit) return;
+      state.mapSelectedUnit = { track: hit.track, sector: hit.sector, block: hit.block, loc: hit.loc, owner: hit.owner };
+      if (hit.owner && !ev.ctrlKey && !ev.shiftKey) {
+        selectFile(hit.owner.index, false);
+      } else {
+        openUnitInExplorer(hit.track, hit.sector, hit.block, true);
       }
     };
   }
@@ -829,14 +1162,15 @@
     }
 
     const activeEl = document.activeElement;
-    const keepSearchFocus = activeEl && activeEl.id === 'search-input';
-    const selStart = keepSearchFocus ? activeEl.selectionStart : null;
-    const selEnd = keepSearchFocus ? activeEl.selectionEnd : null;
+    const keepId = activeEl && (activeEl.id === 'search-input' || activeEl.id === 'inp-disk-search') ? activeEl.id : null;
+    const selStart = keepId ? activeEl.selectionStart : null;
+    const selEnd = keepId ? activeEl.selectionEnd : null;
 
     const d = state.disk;
     let tabHtml = '';
     if (state.activeTab === 'catalog') tabHtml = renderCatalogTab(d);
     else if (state.activeTab === 'map') tabHtml = renderMapTab(d);
+    else if (state.activeTab === 'explorer') tabHtml = renderExplorerTab(d);
     else if (state.activeTab === 'diag') tabHtml = renderDiagTab(d);
     else tabHtml = renderInfoTab(d);
 
@@ -854,8 +1188,8 @@
 
     bindEvents();
 
-    if (keepSearchFocus) {
-      const inp = document.getElementById('search-input');
+    if (keepId) {
+      const inp = document.getElementById(keepId);
       if (inp) {
         inp.focus();
         if (selStart != null && selEnd != null) {
@@ -972,10 +1306,18 @@
       state.preview = null;
       render();
     });
+    bind('btn-map-inspect-unit', 'click', () => {
+      if (!state.mapSelectedUnit) return;
+      openUnitInExplorer(state.mapSelectedUnit.track, state.mapSelectedUnit.sector, state.mapSelectedUnit.block, true);
+    });
 
     document.querySelectorAll('.main-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.activeTab = btn.dataset.tab;
+        if (state.activeTab === 'explorer' && !state.unitData && !state.unitLoading && state.disk) {
+          openUnitInExplorer(state.unitTrack, state.unitSector, isBlockFs(state.disk) ? state.unitBlock : null, false);
+          return;
+        }
         render();
       });
     });
@@ -1012,10 +1354,117 @@
       });
     });
 
-    document.querySelectorAll('.pv-tab').forEach((btn) => {
+    document.querySelectorAll('.pv-tab[data-pvtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.previewTab = btn.dataset.pvtab;
         render();
+      });
+    });
+
+    document.querySelectorAll('.pv-tab[data-boottab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.bootTab = btn.dataset.boottab;
+        render();
+      });
+    });
+
+    document.querySelectorAll('.pv-tab[data-unittab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.unitViewTab = btn.dataset.unittab;
+        render();
+      });
+    });
+
+    document.querySelectorAll('[data-jump-ts]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const m = /^T(\d+)\/S(\d+)$/.exec(el.dataset.jumpTs || '');
+        if (m) openUnitInExplorer(Number(m[1]), Number(m[2]), null, true);
+      });
+    });
+
+    document.querySelectorAll('.unit-jump-chip').forEach((el) => {
+      el.addEventListener('click', () => {
+        const t = Number(el.dataset.jt || 0);
+        const s = Number(el.dataset.js || 0);
+        const b = el.dataset.jb !== '' && el.dataset.jb != null ? Number(el.dataset.jb) : null;
+        openUnitInExplorer(t, s, b, true);
+      });
+    });
+
+    document.querySelectorAll('.unit-jump').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const t = Number(btn.dataset.jt || 0);
+        const s = Number(btn.dataset.js || 0);
+        const b = btn.dataset.jb != null ? Number(btn.dataset.jb) : null;
+        openUnitInExplorer(t, s, b, true);
+      });
+    });
+
+    bind('btn-unit-go', 'click', () => {
+      if (isBlockFs(state.disk)) {
+        const b = Number(document.getElementById('inp-unit-block')?.value || 0);
+        openUnitInExplorer(0, 0, Math.max(0, Math.min(state.disk.total_units - 1, b)), true);
+      } else {
+        const t = Number(document.getElementById('inp-unit-track')?.value || 0);
+        const s = Number(document.getElementById('inp-unit-sector')?.value || 0);
+        openUnitInExplorer(Math.max(0, Math.min(state.disk.tracks - 1, t)), Math.max(0, Math.min(state.disk.sectors_per_track - 1, s)), null, true);
+      }
+    });
+
+    bind('btn-unit-prev', 'click', () => {
+      if (!state.disk) return;
+      if (isBlockFs(state.disk)) {
+        const b = Math.max(0, state.unitBlock - 1);
+        openUnitInExplorer(0, 0, b, true);
+      } else {
+        let t = state.unitTrack, s = state.unitSector - 1;
+        if (s < 0) {
+          if (t > 0) { t -= 1; s = state.disk.sectors_per_track - 1; }
+          else s = 0;
+        }
+        openUnitInExplorer(t, s, null, true);
+      }
+    });
+
+    bind('btn-unit-next', 'click', () => {
+      if (!state.disk) return;
+      if (isBlockFs(state.disk)) {
+        const b = Math.min(state.disk.total_units - 1, state.unitBlock + 1);
+        openUnitInExplorer(0, 0, b, true);
+      } else {
+        let t = state.unitTrack, s = state.unitSector + 1;
+        if (s >= state.disk.sectors_per_track) {
+          if (t + 1 < state.disk.tracks) { t += 1; s = 0; }
+          else s = state.disk.sectors_per_track - 1;
+        }
+        openUnitInExplorer(t, s, null, true);
+      }
+    });
+
+    bind('unit-base-addr', 'change', (ev) => {
+      state.unitBaseAddr = ev.target.value || '0800';
+      openUnitInExplorer(state.unitTrack, state.unitSector, isBlockFs(state.disk) ? state.unitBlock : null, true);
+    });
+
+    const triggerDiskSearch = () => {
+      const inp = document.getElementById('inp-disk-search');
+      state.diskQuery = inp ? inp.value : state.diskQuery;
+      if (!state.diskQuery.trim()) return;
+      state.diskSearching = true;
+      render();
+      vscode.postMessage({ type: 'searchDisk', query: state.diskQuery, isHex: state.diskQueryHex });
+    };
+    bind('inp-disk-search', 'input', (ev) => { state.diskQuery = ev.target.value; });
+    bind('inp-disk-search', 'keydown', (ev) => { if (ev.key === 'Enter') triggerDiskSearch(); });
+    bind('btn-disk-search', 'click', triggerDiskSearch);
+    bind('chk-disk-hex', 'change', (ev) => { state.diskQueryHex = ev.target.checked; });
+
+    document.querySelectorAll('.search-hit').forEach((el) => {
+      el.addEventListener('click', () => {
+        const t = Number(el.dataset.hitT || 0);
+        const s = Number(el.dataset.hitS || 0);
+        const b = el.dataset.hitB !== '' && el.dataset.hitB != null ? Number(el.dataset.hitB) : null;
+        openUnitInExplorer(t, s, b, true);
       });
     });
 
@@ -1065,12 +1514,16 @@
     } else if (msg.type === 'error') {
       state.loading = false;
       state.previewLoading = false;
+      state.unitLoading = false;
+      state.diskSearching = false;
       state.error = msg.message || 'Erreur inconnue';
       render();
     } else if (msg.type === 'diskData') {
       state.error = null;
       state.loading = false;
       state.disk = msg.data;
+      state.unitData = null;
+      state.diskSearchResult = null;
       const preserve = msg.preserveIndex;
       if (preserve != null && state.disk.entries.some((e) => e.index === preserve)) {
         state.selectedIndex = preserve;
@@ -1095,6 +1548,14 @@
         }
         render();
       }
+    } else if (msg.type === 'unitData') {
+      state.unitData = msg.unit;
+      state.unitLoading = false;
+      render();
+    } else if (msg.type === 'searchData') {
+      state.diskSearchResult = msg.result;
+      state.diskSearching = false;
+      render();
     }
   });
 

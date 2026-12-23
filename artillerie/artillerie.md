@@ -118,3 +118,22 @@ Lorsqu'un obus heurte la montagne, la routine `DigCrater` lit une table de demi-
 - **Dispersion Accrue des Chars** :
   - Élargissement des plages de spawn : J1 dans $[20, 79]$ et J2 dans $[185, 259]$, offrant une variation de distance de 106 à 239 pixels.
 
+### Version 2.4 (Refonte Graphique, Animations, Son & Corrections)
+- **Graphismes HGR enrichis** :
+  - Ciel nocturne avec **croissant de lune**, **24 étoiles blanches** 2 pixels / croix scintillantes, et **girouette visuelle** de direction/intensité du vent en haut d'écran.
+  - Relief à **strates géologiques** obliques, sommets enneigés en haute altitude (`Y < 62`) et suivi des cratères (`CRATER_MASK`) conservant la roche exposée sans repousse d'herbe.
+  - Chars blindés détaillés à **2 tons compatibles palette HGR** (galets de chenilles 2px toujours visibles, bande latérale, écoutille) et plateformes renforcées avec piliers d'ancrage.
+  - Explosions sans frange verte grâce à la cohérence du bit de palette HGR (`HCOLOR=7` Blanc2 et `HCOLOR=4` Noir2 à l'intérieur des boules de feu orange `HCOLOR=5`).
+- **Animations & Retour Visuel** :
+  - **Obus lumineux 2×2** en vol avec **traînée pointillée 100% visible** (alignement sur la grille paire/impaire HGR).
+  - **Flash de bouche** au départ du coup, **animation d'impact au sol** en 4 étapes avec éclats de roche et volute de fumée, et **shrapnels radiaux + double volute dérivant au vent** lors des explosions de chars.
+  - Restauration propre du relief autour des cratères (`RestoreExplosionTerrain`) sans entaille circulaire noire résiduelle.
+  - Rotation animée pas à pas de la tourelle du CPU pendant sa visée (`CPULogic`) et ajustement automatique de l'angle si le CPU est bloqué par une montagne.
+- **Synthèse Sonore (`$C030`)** :
+  - Clics mécaniques lors du réglage d'angle, bips modulés selon la puissance, **sifflement Doppler en vol** intégré au timing de trame, bruits d'impact au sol distincts et fanfare de victoire à 4 notes.
+- **Corrections de Bugs** :
+  - Correction du dépassement mémoire HGR dans `DrawStars` lorsque `X >= 280`.
+  - Correction du débordement 16 bits sur la ligne 3 de `DrawCPUBarrel` lorsque `CIBLE_X = 255`.
+  - Vérification stricte des bornes après intégration d'Euler dans `FireProjectile` avant `GetHeight` et `HPLOT`.
+  - PRNG 16 bits `NextRandom` appelé à chaque tirage de vent/IA pour éviter la répétition des deltas de vent.
+
